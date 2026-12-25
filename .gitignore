@@ -1,0 +1,8 @@
+.tmp
+build
+**\obj
+**\bin
+publish
+*.miora
+models/icon_detect_v3.onnx
+models/icon_detect_v3.json

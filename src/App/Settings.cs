@@ -1,0 +1,75 @@
+using System.Text.Encodings.Web;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using LingoControl.Core;
+
+namespace LingoControl.App;
+
+/// <summary>
+/// Settings shared with the Lingo configuration. The CLI only reads the
+/// recognition and cache fields; unknown fields in an existing settings.json are ignored.
+/// </summary>
+public sealed class AppSettings
+{
+    /// <summary>Optional path to the ONNX icon detection model (empty = search Models folders).</summary>
+    public string ElementModelPath { get; set; } = string.Empty;
+
+    /// <summary>
+    /// Whether icon/UI element inference should use the DirectML (GPU) backend when available.
+    /// Enabled by default; the DirectML runtime still falls back to CPU automatically on failure.
+    /// </summary>
+    public bool UseDirectML { get; set; } = true;
+
+    /// <summary>Element detection backend: auto, cpu or directml (legacy/advanced override).</summary>
+    public string ElementDetectionBackend { get; set; } = "auto";
+
+    public double ElementConfidenceThreshold { get; set; } = 0.25;
+
+    public double ElementNmsIouThreshold { get; set; } = 0.45;
+
+    public int ElementMaxDetections { get; set; } = 100;
+
+    /// <summary>Preferred stride-aligned square input size for dynamic ONNX models.</summary>
+    public int ElementInputSize { get; set; } = 640;
+
+    public bool ElementCacheEnabled { get; set; } = true;
+
+    /// <summary>
+    /// Optional element cache directory (empty = default data-directory element-cache).
+    /// Relative paths are resolved against the application data directory.
+    /// </summary>
+    public string ElementCacheDirectory { get; set; } = string.Empty;
+
+    public int ElementCacheMaxFiles { get; set; } = ElementDetectionService.DefaultElementCacheMaxFiles;
+
+    public bool OcrCacheEnabled { get; set; } = true;
+
+    public int OcrCacheMaxFiles { get; set; } = OcrService.DefaultOcrCacheMaxFiles;
+
+    /// <summary>Default OCR language tag used when a command omits language; empty/auto = system profile.</summary>
+    public string OcrDefaultLanguage { get; set; } = string.Empty;
+}
+
+public static class JsonDefaults
+{
+    public static readonly JsonSerializerOptions Options = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        PropertyNameCaseInsensitive = true,
+        WriteIndented = true,
+        Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+        ReadCommentHandling = JsonCommentHandling.Skip,
+        AllowTrailingCommas = true,
+        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
+        TypeInfoResolver = new System.Text.Json.Serialization.Metadata.DefaultJsonTypeInfoResolver(),
+    };
+
+    public static readonly JsonSerializerOptions Compact = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        PropertyNameCaseInsensitive = true,
+        Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
+        TypeInfoResolver = new System.Text.Json.Serialization.Metadata.DefaultJsonTypeInfoResolver(),
+    };
+}
