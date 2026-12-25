@@ -1,0 +1,55 @@
+# lingo-cli tests
+
+Black-box CLI contract and capability tests live in `tests/run-tests.ps1`. The script invokes the real `lingo-cli.exe`, validates exit codes, JSON shape, coordinates and option behavior.
+
+## Run
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File tests\run-tests.ps1
+```
+
+Options:
+
+```powershell
+# Test a specific executable
+powershell -NoProfile -ExecutionPolicy Bypass -File tests\run-tests.ps1 -Exe D:\path\lingo-cli.exe
+
+# Test with an explicit model file
+powershell -NoProfile -ExecutionPolicy Bypass -File tests\run-tests.ps1 -Model D:\path\icon_detect_v3.onnx
+
+# Keep generated fixtures and temporary files for debugging
+powershell -NoProfile -ExecutionPolicy Bypass -File tests\run-tests.ps1 -KeepTemp
+```
+
+- Exit code `0`: all non-skipped tests passed.
+- Exit code `1`: at least one test failed.
+- If the CLI executable is not found, the script runs `dotnet build src\Lingo.csproj -c Debug` automatically.
+- If `models\icon_detect_v3.onnx` and `LINGO_ICON_MODEL` are both unavailable, element-related positive tests are reported as `SKIP` instead of failing.
+- If Windows has no OCR language installed, OCR-related positive tests are reported as `SKIP`.
+- Screenshot tests require an interactive Windows desktop session.
+
+## Coverage
+
+- CLI contract: help/version output, removed legacy commands/options rejected, unknown options rejected, positional argument validation, numeric option ranges, region validation, output selection conflicts, screenshot option conflicts.
+- OCR: English fixture recognition, region cropping with absolute coordinates, `--output` file and `--compact`, disk cache hit.
+- Element detection: elements-only with `--no-fusion`, default combined OCR + elements output, region detection coordinates, backend metadata, element box validity.
+- Screenshot: region capture, `--screen all` metadata, `--fullscreen`, screenshot OCR, screenshot elements-only, default combined screenshot output.
+- Screenshot fixture comparisons: each saved screenshot under `tests/fixtures/screenshots/` is analyzed twice (OCR only, then OCR + elements) and the CLI JSON result is compared with the expectation in `tests/fixtures/expected/` (required OCR text fragments, minimum line/word counts, image bounds, element count range, required element labels/types, detection processing metadata).
+- Environment: `info` JSON fields.
+
+The script also generates small temporary OCR/UI fixtures at runtime for the basic capability tests.
+
+## Screenshot fixtures
+
+Saved fixtures:
+
+- `tests/fixtures/screenshots/dashboard-en.png` (1280x800): English sales dashboard with sidebar, KPI cards, bar chart, progress bars and orders table.
+- `tests/fixtures/screenshots/dashboard-zh.png` (1280x800): Chinese order-management dashboard with sidebar, KPI cards, chart, todo list and orders table.
+- `tests/fixtures/screenshots/login-en.png` (900x700): English sign-in card with form fields, buttons and links.
+
+Related files:
+
+- `tests/fixtures/pages/*.html`: source HTML pages used to capture the screenshots (rendered in Edge at fixed viewports via a local HTTP server).
+- `tests/fixtures/expected/*.json`: expected OCR fragments, counts, element count ranges, labels and types for each screenshot fixture.
+
+To add a new screenshot case, save the PNG under `tests/fixtures/screenshots/` and add a corresponding `*.json` expectation file under `tests/fixtures/expected/`; the runner discovers it automatically.

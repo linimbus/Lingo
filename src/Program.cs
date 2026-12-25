@@ -25,8 +25,7 @@ internal static class Program
     {
         private static readonly HashSet<string> Flags = new(StringComparer.OrdinalIgnoreCase)
         {
-            "--help", "-h", "--version", "-V", "--compact", "--ocr", "--elements", "--no-ocr", "--no-cache", "--screenshot",
-            "--screenshot-fullscreen", "--screenshot-full", "--fullscreen",
+            "--help", "-h", "--version", "-V", "--compact", "--ocr", "--elements", "--no-fusion", "--no-cache", "--fullscreen",
         };
 
         public Dictionary<string, string?> Options { get; } = new(StringComparer.OrdinalIgnoreCase);
@@ -177,17 +176,10 @@ internal static class Program
 
             switch (command)
             {
-                case "ocr":
-                    return await RunRecognitionAsync(parsed, "ocr").ConfigureAwait(false);
-                case "elements":
-                case "detect-elements":
-                    return await RunRecognitionAsync(parsed, "elements").ConfigureAwait(false);
-                case "screenshot":
-                case "capture":
-                    return await RunRecognitionAsync(parsed, "screenshot").ConfigureAwait(false);
                 case "analyze":
-                case "recognize":
                     return await RunRecognitionAsync(parsed, "analyze").ConfigureAwait(false);
+                case "screenshot":
+                    return await RunRecognitionAsync(parsed, "screenshot").ConfigureAwait(false);
                 case "info":
                     return RunInfo(parsed);
                 default:
@@ -289,26 +281,18 @@ internal static class Program
         bool isScreenshotCommand = command == "screenshot";
         var allowed = new List<string>
         {
-            "--language", "-l", "--region", "-r", "--model", "-m", "--backend",
+            "--language", "-l", "--region", "--model", "--backend",
             "--confidence", "--iou", "--max-detections", "--input-size",
             "--cache-dir", "--no-cache", "--output", "-o", "--compact",
-            "--screen", "--screenshot-fullscreen", "--screenshot-full", "--fullscreen",
-            "--screenshot-region", "--capture-region",
+            "--ocr", "--elements", "--no-fusion",
         };
-        if (!isScreenshotCommand)
+        if (isScreenshotCommand)
         {
-            allowed.Add("--screenshot");
-        }
-
-        allowed.Add("--ocr");
-        allowed.Add("--elements");
-        if (command != "ocr")
-        {
-            allowed.Add("--no-ocr");
+            allowed.Add("--screen");
+            allowed.Add("--fullscreen");
         }
 
         args.EnsureOnly(allowed.ToArray());
-        bool screenshot = isScreenshotCommand || args.Flag("--screenshot");
         string? imagePath;
         if (isScreenshotCommand)
         {
@@ -321,17 +305,17 @@ internal static class Program
         }
         else
         {
-            imagePath = ResolveImagePath(args, screenshot);
+            imagePath = ResolveImagePath(args);
         }
 
-        string screenSelection = ParseScreenOption(args, screenshot);
-        (bool wantOcr, bool wantElements, bool skipOcrFusion) = ResolveSelection(args, command);
+        string screenSelection = isScreenshotCommand ? ParseScreenOption(args) : "primary";
+        (bool wantOcr, bool wantElements, bool skipOcrFusion) = ResolveSelection(args);
 
         AppSettings settings = LoadSettings();
         ApplyModelOverride(args, settings);
         ApplyCacheOverride(args, settings);
-        ImageRegion? region = ResolveCaptureRegion(args, screenshot);
-        LoadedImage image = screenshot
+        ImageRegion? region = ResolveCaptureRegion(args, isScreenshotCommand);
+        LoadedImage image = isScreenshotCommand
             ? CaptureScreenshot(screenSelection, region)
             : LoadImage(imagePath!, region);
         FrameSnapshot frame = BuildFrame(image);
@@ -344,38 +328,21 @@ internal static class Program
         return 0;
     }
 
-    private static (bool WantOcr, bool WantElements, bool SkipOcrFusion) ResolveSelection(
-        ParsedArgs args, string command)
+    private static (bool WantOcr, bool WantElements, bool SkipOcrFusion) ResolveSelection(ParsedArgs args)
     {
         bool ocrFlag = args.Flag("--ocr");
         bool elementsFlag = args.Flag("--elements");
-        bool noOcr = args.Flag("--no-ocr");
-        if (command == "ocr")
-        {
-            return (true, elementsFlag, false);
-        }
-
-        if (command == "elements")
-        {
-            if (noOcr && ocrFlag)
-            {
-                throw new CliUsageException("参数 --ocr 与 --no-ocr 不能同时使用。");
-            }
-
-            return (ocrFlag, true, noOcr);
-        }
-
-        // screenshot / analyze: default to both; explicit --ocr / --elements select the output.
-        if (noOcr)
+        bool noFusion = args.Flag("--no-fusion");
+        if (noFusion)
         {
             if (ocrFlag)
             {
-                throw new CliUsageException("参数 --no-ocr 不能与 --ocr 同时使用。");
+                throw new CliUsageException("参数 --no-fusion 不能与 --ocr 同时使用。");
             }
 
             if (!elementsFlag)
             {
-                throw new CliUsageException("参数 --no-ocr 需要与 --elements 一起使用。");
+                throw new CliUsageException("参数 --no-fusion 需要与 --elements 一起使用。");
             }
 
             return (false, true, true);
@@ -425,7 +392,7 @@ internal static class Program
 
     private static int RunInfo(ParsedArgs args)
     {
-        args.EnsureOnly("--model", "-m", "--cache-dir", "--no-cache", "--compact");
+        args.EnsureOnly("--model", "--cache-dir", "--no-cache", "--compact");
         if (args.Positionals.Count > 0)
         {
             throw new CliUsageException($"info 命令不接受位置参数：{args.Positionals[0]}");
@@ -518,21 +485,11 @@ internal static class Program
         return 0;
     }
 
-    private static string? ResolveImagePath(ParsedArgs args, bool screenshot)
+    private static string ResolveImagePath(ParsedArgs args)
     {
-        if (screenshot)
-        {
-            if (args.Positionals.Count > 0)
-            {
-                throw new CliUsageException($"使用 --screenshot 时不能再指定图片路径：{args.Positionals[0]}");
-            }
-
-            return null;
-        }
-
         if (args.Positionals.Count == 0)
         {
-            throw new CliUsageException("缺少图片文件路径（或使用 --screenshot 直接截屏）。");
+            throw new CliUsageException("缺少图片文件路径；直接截屏请使用 screenshot 命令。");
         }
 
         if (args.Positionals.Count > 1)
@@ -543,19 +500,9 @@ internal static class Program
         return args.Positionals[0];
     }
 
-    private static string ParseScreenOption(ParsedArgs args, bool capturing)
+    private static string ParseScreenOption(ParsedArgs args)
     {
         string? raw = args.Get("--screen");
-        if (!capturing)
-        {
-            if (raw is not null)
-            {
-                throw new CliUsageException("参数 --screen 只能与 screenshot 命令或 --screenshot 一起使用。");
-            }
-
-            return "primary";
-        }
-
         if (string.IsNullOrWhiteSpace(raw))
         {
             return "primary";
@@ -589,40 +536,21 @@ internal static class Program
 
     private static ImageRegion? ResolveCaptureRegion(ParsedArgs args, bool screenshot)
     {
-        string? dedicated = args.GetAny("--screenshot-region", "--capture-region");
-        string? generic = args.GetAny("--region", "-r");
-        bool fullscreen = args.Flag("--screenshot-fullscreen") ||
-            args.Flag("--screenshot-full") ||
-            args.Flag("--fullscreen");
+        string? raw = args.Get("--region");
+        bool fullscreen = args.Flag("--fullscreen");
         if (!screenshot)
         {
-            if (dedicated is not null)
-            {
-                throw new CliUsageException("参数 --screenshot-region 只能与 screenshot 命令或 --screenshot 一起使用。");
-            }
-
             if (fullscreen)
             {
-                throw new CliUsageException("参数 --screenshot-fullscreen 只能与 screenshot 命令或 --screenshot 一起使用。");
+                throw new CliUsageException("参数 --fullscreen 只能与 screenshot 命令一起使用。");
             }
 
-            return ParseRegionOption(generic);
+            return ParseRegionOption(raw);
         }
 
-        if (dedicated is not null && generic is not null)
+        if (fullscreen && raw is not null)
         {
-            throw new CliUsageException("参数 --screenshot-region 不能与 --region 同时使用。");
-        }
-
-        string? raw = dedicated ?? generic;
-        if (fullscreen)
-        {
-            if (raw is not null)
-            {
-                throw new CliUsageException("参数 --screenshot-fullscreen 不能与区域参数同时使用。");
-            }
-
-            return null;
+            throw new CliUsageException("参数 --fullscreen 不能与 --region 同时使用。");
         }
 
         return ParseRegionOption(raw);
@@ -642,7 +570,7 @@ internal static class Program
 
     private static void ApplyModelOverride(ParsedArgs args, AppSettings settings)
     {
-        string? model = args.GetAny("--model", "-m");
+        string? model = args.Get("--model");
         if (!string.IsNullOrWhiteSpace(model))
         {
             settings.ElementModelPath = Path.GetFullPath(model.Trim().Trim('"'));
@@ -976,83 +904,68 @@ internal static class Program
     {
         Console.WriteLine(
             """
-            lingo-cli — 本地图片 OCR 与图标/UI 元素识别命令行工具
+            lingo-cli — 本地图片与实时截屏 OCR / UI 元素识别命令行工具
 
             用法:
-              lingo-cli [--data-dir <目录>] <命令> [图片] [选项]
+              lingo-cli [--data-dir <目录>] <命令> [选项]
 
             命令:
-              analyze <图片>   统一识别命令：用 --ocr / --elements 选择输出，省略时输出全部内容
-                               （别名 recognize；配合 --screenshot 可直接截屏）
-              ocr <图片>       OCR 识别（等价于 analyze --ocr；加 --elements 输出全部内容）
-              elements <图片>  元素识别（等价于 analyze --elements；加 --ocr 输出全部内容）
-              screenshot       直接截取当前屏幕；默认输出 OCR + 元素全部内容，
-                               可用 --ocr / --elements 只输出指定部分
-              info             查看 OCR 语言、模型、DirectML 与显示器状态
+              analyze <图片>   OCR + 元素识别（默认输出全部内容，用 --ocr / --elements 选择）
+              screenshot       直接截屏识别（默认输出全部内容，用 --ocr / --elements 选择）
+              info             查看 OCR 语言、模型、DirectML、显示器与缓存状态
 
-            通用选项:
-              --ocr                 输出 OCR 结果（screenshot / analyze 选择项）
-              --elements            输出元素结果（screenshot / analyze 选择项）
-              --no-ocr              跳过 OCR 标签融合（elements 命令，或分析/截屏 --elements 单独输出时）
-              -o, --output <文件>   将 JSON 结果写入文件（UTF-8），默认输出到标准输出
-              --compact             输出紧凑 JSON（默认缩进格式）
-              -h, --help            显示帮助（可放在命令后查看命令用法）
-              -V, --version         显示版本
+            输出选择:
+              --ocr                 只输出 OCR 结果（analyze / screenshot；省略时与 --elements 一起默认全选）
+              --elements            只输出元素结果（analyze / screenshot）
+              --no-fusion           元素结果不融合 OCR 标签（需与 --elements 单独使用，更快）
 
-            截屏选项:
-              --screenshot              ocr / elements 不读取图片，直接截取当前屏幕
-              --screen <目标>           primary | all | <索引>（默认 primary）
-              --screenshot-fullscreen   截取所选屏幕目标的全屏（别名 --screenshot-full / --fullscreen）
-              --screenshot-region x,y,w,h 仅截取所选屏幕目标中的指定区域（别名 --capture-region；--region 兼容）
-              说明: 两者互斥；都不指定时默认截取主显示器全屏。--screen all 表示全部显示器虚拟桌面。
-
-            OCR 选项:
-              -l, --language <标签>  OCR 语言标签，如 zh-Hans-CN、en-US；省略使用设置或系统语言
-              -r, --region x,y,w,h   只识别图片指定区域；输出坐标仍为原图绝对像素坐标
-              --elements             同时执行元素检测，并在 OCR 结果中附带 elements
+            识别选项:
+              -l, --language <标签>  OCR 语言，如 zh-Hans-CN、en-US；省略使用设置或系统语言
+              --region x,y,w,h       只处理指定区域（图片或截屏；返回坐标仍为原图/截屏绝对坐标）
               --model <路径>         指定 icon_detect_v3.onnx 路径
-              --backend <模式>       auto | cpu | directml（默认使用设置 UseDirectML）
+              --backend <模式>       auto | cpu | directml（默认遵循 settings.json）
               --confidence <值>      元素置信度阈值 0.01-0.99
               --iou <值>             NMS IoU 阈值 0.05-0.95
               --max-detections <n>   最大元素数量 1-300
               --input-size <px>      元素检测输入尺寸 320-1280（32 的倍数，推荐 960）
-              --cache-dir <目录>     元素与 OCR 缓存共用根目录（默认 settings.json 配置或数据目录 element-cache）
-              --no-cache             本次运行同时禁用元素与 OCR 磁盘缓存
 
-            元素识别选项:
-              与 OCR 选项相同（--elements 除外），另支持 --no-ocr 跳过 OCR 标签融合。
+            截屏选项（screenshot）:
+              --screen <目标>        primary | all | <索引>（默认 primary；索引见 info 的 screens[]）
+              --fullscreen           截取所选屏幕目标的全屏（与 --region 互斥）
+              说明: 都不指定时默认主显示器全屏；--screen all 表示全部显示器虚拟桌面。
+
+            缓存与输出:
+              --cache-dir <目录>     元素与 OCR 缓存共用根目录（覆盖 settings.json）
+              --no-cache             本次运行同时禁用元素与 OCR 磁盘缓存
+              -o, --output <文件>    将 JSON 结果写入文件（UTF-8），默认输出到标准输出
+              --compact              输出紧凑 JSON（默认缩进格式）
+              --data-dir <目录>      指定数据目录（settings.json、Models、日志与默认缓存）
+              -h, --help             显示帮助
+              -V, --version          显示版本
 
             示例:
               lingo-cli info
-              lingo-cli analyze screenshot.png --ocr --elements
-              lingo-cli analyze screenshot.png --ocr --elements --output result.json
-              lingo-cli analyze --screenshot --ocr --elements
-              lingo-cli screenshot --ocr --elements --input-size 960
-              lingo-cli screenshot --ocr
-              lingo-cli screenshot --elements --no-ocr
+              lingo-cli analyze screenshot.png
+              lingo-cli analyze screenshot.png --ocr
+              lingo-cli analyze screenshot.png --elements --no-fusion
+              lingo-cli analyze screenshot.png --ocr --elements -o result.json
+              lingo-cli screenshot
+              lingo-cli screenshot --ocr --language zh-Hans-CN
+              lingo-cli screenshot --elements --no-fusion
               lingo-cli screenshot --fullscreen --screen primary
-              lingo-cli screenshot --screenshot-region 0,0,1280,720 --screen primary
-              lingo-cli screenshot --screen all --screenshot-fullscreen
-              lingo-cli ocr --screenshot --language zh-Hans-CN
-              lingo-cli ocr --screenshot --elements --input-size 960
-              lingo-cli elements --screenshot --no-ocr --screen all
-              lingo-cli ocr screenshot.png --language zh-Hans-CN -o ocr.json
-              lingo-cli ocr screenshot.png --region 100,100,800,600
-              lingo-cli ocr screenshot.png --elements --input-size 960 --backend auto
-              lingo-cli elements screenshot.png --input-size 960 --confidence 0.25 --iou 0.45 -o elements.json
-              lingo-cli elements screenshot.png --no-ocr --backend cpu
-              lingo-cli elements screenshot.png --cache-dir D:\cache\elements
+              lingo-cli screenshot --region 0,0,1280,720 --screen primary
+              lingo-cli screenshot --screen all --fullscreen --backend cpu
 
             缓存说明:
-              元素识别结果按图片像素内容、模型和检测参数生成 SHA-256 指纹并持久化到
-              缓存根目录；OCR 结果按区域像素内容、几何与语言持久化到同一根目录的 ocr 子目录。
-              相同输入重复识别时命中缓存直接返回（cacheHit=true），可用 --cache-dir、
-              settings.json 的 elementCacheDirectory 或环境变量 LINGO_ELEMENT_CACHE_DIR 配置目录。
+              元素结果按像素内容、模型和检测参数生成 SHA-256 指纹持久化；OCR 结果按区域
+              像素、几何与语言持久化到同一缓存根目录的 ocr 子目录。重复输入命中缓存时
+              直接返回（cacheHit=true）。可用 --cache-dir、settings.json 的
+              elementCacheDirectory 或环境变量 LINGO_ELEMENT_CACHE_DIR 配置缓存目录。
 
             模型说明:
               本工具不内置 icon_detect_v3.onnx。请将模型放到 lingo-cli.exe 同级
               Models\icon_detect_v3.onnx，或使用 --model、settings.json 的 elementModelPath、
-              环境变量 LINGO_ICON_MODEL 指定。仅使用 ocr 命令时不需要模型；截屏元素识别需要模型。
+              环境变量 LINGO_ICON_MODEL 指定。仅 --ocr 模式不需要模型。
             """);
     }
 }

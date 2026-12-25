@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lingo Login</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body { margin: 0; width: 900px; height: 700px; overflow: hidden; font-family: "Segoe UI", Arial, sans-serif; background: #eef2ff; color: #1e293b; }
+  .page { width: 900px; height: 700px; display: flex; align-items: center; justify-content: center; background: linear-gradient(135deg, #dbeafe 0%, #e0e7ff 50%, #ccfbf1 100%); }
+  .card { width: 460px; background: #fff; border-radius: 20px; padding: 36px 40px; box-shadow: 0 18px 50px rgba(30, 41, 59, .18); }
+  .brand { display: flex; align-items: center; gap: 12px; font-size: 22px; font-weight: 700; color: #1d4ed8; margin-bottom: 24px; }
+  .logo { width: 36px; height: 36px; border-radius: 10px; background: #2563eb; display: inline-block; }
+  h1 { margin: 0 0 8px; font-size: 32px; }
+  .subtitle { margin: 0 0 26px; color: #64748b; font-size: 16px; }
+  label { display: block; font-size: 15px; font-weight: 600; margin: 0 0 8px; }
+  .input { height: 48px; border: 2px solid #cbd5e1; border-radius: 10px; padding: 12px 14px; font-size: 16px; color: #64748b; margin-bottom: 18px; background: #f8fafc; }
+  .row { display: flex; align-items: center; justify-content: space-between; margin: 4px 0 24px; font-size: 15px; }
+  .check { display: inline-block; width: 20px; height: 20px; border: 2px solid #94a3b8; border-radius: 4px; vertical-align: middle; margin-right: 8px; }
+  .link { color: #2563eb; font-weight: 600; }
+  .button { height: 52px; border-radius: 10px; background: #2563eb; color: #fff; text-align: center; line-height: 52px; font-size: 18px; font-weight: 700; margin-bottom: 18px; }
+  .secondary { height: 50px; border-radius: 10px; border: 2px solid #cbd5e1; text-align: center; line-height: 46px; font-size: 16px; font-weight: 600; margin-bottom: 18px; }
+  .footer { text-align: center; color: #64748b; font-size: 15px; }
+</style>
+</head>
+<body>
+<div class="page">
+  <div class="card">
+    <div class="brand"><span class="logo"></span>Lingo Workspace</div>
+    <h1>Welcome Back</h1>
+    <p class="subtitle">Sign in to continue to your account</p>
+    <label>Email Address</label>
+    <div class="input">alice@example.com</div>
+    <label>Password</label>
+    <div class="input">••••••••••</div>
+    <div class="row"><span><span class="check"></span>Remember Me</span><span class="link">Forgot Password?</span></div>
+    <div class="button">Sign In</div>
+    <div class="secondary">Continue with Google</div>
+    <div class="footer">Don't have an account? <span class="link">Create Account</span></div>
+  </div>
+</div>
+</body>
+</html>

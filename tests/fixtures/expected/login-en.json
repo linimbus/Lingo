@@ -1,0 +1,39 @@
+{
+  "name": "login-en",
+  "image": "screenshots/login-en.png",
+  "width": 900,
+  "height": 700,
+  "language": "en-US",
+  "inputSize": 640,
+  "ocr": {
+    "mustContain": [
+      "Lingo Workspace",
+      "Welcome Back",
+      "Sign in to continue to your account",
+      "Email Address",
+      "alice@example.com",
+      "Password",
+      "Remember Me",
+      "Forgot Password?",
+      "Sign In",
+      "Continue with Google",
+      "Create Account"
+    ],
+    "minLines": 8,
+    "minWords": 25
+  },
+  "elements": {
+    "minCount": 7,
+    "maxCount": 30,
+    "mustContainLabels": [
+      "alice@example.com",
+      "Sign In",
+      "Continue with Google",
+      "Create Account"
+    ],
+    "mustContainTypes": [
+      "button",
+      "icon"
+    ]
+  }
+}

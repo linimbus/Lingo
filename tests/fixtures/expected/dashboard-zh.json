@@ -1,0 +1,42 @@
+{
+  "name": "dashboard-zh",
+  "image": "screenshots/dashboard-zh.png",
+  "width": 1280,
+  "height": 800,
+  "language": "zh-Hans-CN",
+  "inputSize": 640,
+  "ocr": {
+    "mustContain": [
+      "订单管理系统",
+      "搜索订单编号或客户名称",
+      "新建订单",
+      "今日销售额",
+      "新增订单",
+      "待处理订单",
+      "按时完成率",
+      "近七日销售趋势",
+      "待办事项",
+      "审核退款申请",
+      "进行中",
+      "更新价格表",
+      "订单编号",
+      "客户姓名",
+      "订单状态",
+      "张小明",
+      "李小红",
+      "已完成",
+      "已取消"
+    ],
+    "minLines": 16,
+    "minWords": 100
+  },
+  "elements": {
+    "minCount": 10,
+    "maxCount": 80,
+    "mustContainLabels": [
+      "搜索订单编号或客户名称",
+      "新建订单",
+      "按时完成率"
+    ]
+  }
+}

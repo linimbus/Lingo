@@ -1,0 +1,46 @@
+{
+  "name": "dashboard-en",
+  "image": "screenshots/dashboard-en.png",
+  "width": 1280,
+  "height": 800,
+  "language": "en-US",
+  "inputSize": 640,
+  "ocr": {
+    "mustContain": [
+      "Sales Dashboard",
+      "Export",
+      "New Report",
+      "Total Revenue",
+      "Active Users",
+      "Conversion Rate",
+      "Total Orders",
+      "Monthly Revenue",
+      "Team Progress",
+      "Recent Orders",
+      "ORD-1001",
+      "Alice Johnson",
+      "Bob Smith",
+      "Completed",
+      "Pending",
+      "Shipped",
+      "Documentation"
+    ],
+    "minLines": 15,
+    "minWords": 50
+  },
+  "elements": {
+    "minCount": 12,
+    "maxCount": 80,
+    "mustContainLabels": [
+      "Export",
+      "New Report",
+      "Dashboard",
+      "Completed",
+      "Shipped"
+    ],
+    "mustContainTypes": [
+      "button",
+      "icon"
+    ]
+  }
+}
