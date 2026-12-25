@@ -1,11 +1,36 @@
 # lingo-cli
 
-`lingo-cli.exe` 是一个独立的本地图片 / 实时截屏识别命令行工具，提供两类核心能力：
+`lingo-cli.exe` 是面向 **LLM 驱动 GUI 自动操作** 的本地视觉感知命令行工具。它把当前屏幕或本地图片转换为 LLM 可以直接理解和定位的结构化 UI 信息，让大模型不仅能“看懂界面”，还能准确知道**点哪里、输入到哪、下一步操作什么**。
 
-1. **OCR**：基于 Windows 原生 `Windows.Media.Ocr` 的高精度文字识别，返回全文、行/词文本、边界框和中心坐标。
-2. **元素识别**：基于 ONNX Runtime 与 OmniParser `icon_detect_v3` 的图标/UI 元素检测，支持 OCR 标签融合、置信度过滤、NMS、动态输入尺寸以及 DirectML/CPU 推理。
+核心能力：
 
-它不依赖网络连接；可直接处理本地图片（PNG / JPEG / BMP / GIF / TIFF 等 System.Drawing 支持的格式）或实时截屏，将结构化 JSON 输出到标准输出或 `--output` 文件，便于脚本与 AI Agent 调用。
+1. **OCR 文字识别**：基于 Windows 原生 `Windows.Media.Ocr`，返回全文、行/词文本、边界框和中心坐标。
+2. **UI 元素识别**：基于 ONNX Runtime 与 OmniParser `icon_detect_v3`，检测图标、按钮等可交互元素，并融合 OCR 文字生成可读标签。
+3. **实时截屏**：支持主屏、全部显示器虚拟桌面、全屏或指定区域截屏，直接返回 OCR 与元素结果。
+
+它完全在本地运行，不依赖网络或云端视觉 API；输出结构化 JSON 到标准输出或 `--output` 文件，供 LLM Agent、自动化脚本和 GUI 操作层直接使用。
+
+## 为什么适合 LLM 驱动的 GUI 自动化
+
+LLM 本身擅长规划与决策，但很难直接从像素中稳定获取可点击坐标。`lingo-cli` 补齐了“视觉 → 结构化坐标”的关键一环：
+
+- **可直接执行的坐标**：OCR 文本和 UI 元素均返回 `x/y/width/height/right/bottom/centerX/centerY`，LLM 可直接选择 `centerX/centerY` 进行点击或定位。
+- **元素 + 语义融合**：图标框自动关联附近或框内的 OCR 文字，输出 `label`、`text` 和 `textBox`，帮助 LLM 理解“这是一个写着 Export 的按钮”，而不只是看到一堆框。
+- **实时截屏感知闭环**：`screenshot` 命令一次调用即可获取当前屏幕的 OCR 和元素内容，适合“截屏 → LLM 决策 → 执行操作 → 再次截屏”的 GUI Agent 循环。
+- **区域识别**：支持 `--region` 局部截屏/局部识别，适合关注弹窗、对话框或当前操作区域，降低延迟与噪声。
+- **本地离线、隐私友好**：图片和屏幕内容不会上传到云端，无需 API Key，适合企业内网、敏感桌面和低延迟自动化场景。
+- **轻量且可控**：支持 CPU / DirectML 推理，自动回退 CPU；置信度、NMS、输入尺寸和检测后端均可调；结果带明确字段与退出码，便于 Agent 稳定解析。
+- **零侵入接入**：单个命令行工具即可接入任意 LLM Agent 或 GUI 自动化框架，不绑定特定模型、编辑器或操作层；配合 `SKILL.md` 可让 Agent 快速学会使用。
+
+典型的 LLM GUI 自动操作流程：
+
+```text
+1. LLM/Agent 调用: lingo-cli screenshot --language zh-Hans-CN --output screen.json
+2. CLI 返回: OCR 文本框 + 元素检测框 + 标签 + 中心坐标
+3. LLM 根据目标（如“点击导出按钮”）选择 elements[].centerX/centerY
+4. 自动化层执行鼠标点击/键盘输入
+5. 再次截屏，LLM 验证界面变化并继续下一步
+```
 
 ## 目录结构
 
@@ -266,12 +291,12 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\publish-cli.ps1
 | `-SkipModels` | 不打包模型 zip |
 | `-OutputDir <目录>` | 自定义输出目录，默认 `publish` |
 
-## 推荐 Agent 工作流
+## 推荐 LLM Agent 工作流
 
 1. 确认输入是一张本地可读图片，或直接使用 `screenshot` 命令截屏。
 2. 不确定环境时先执行 `lingo-cli info`，检查 `ocrLanguages`、`modelAvailable` 与 `screens[]`。
 3. 需要全部内容时执行 `lingo-cli analyze <image> --output <result.json>`，或直接截屏 `lingo-cli screenshot --output <result.json>`；只需 OCR 加 `--ocr`，只需元素加 `--elements`。
-4. 解析 JSON：
+4. 解析 JSON，供 LLM 决策和生成操作：
    - OCR 定位文字：使用 `lines[].centerX/centerY` 或 `words[].centerX/centerY`。
    - 点击按钮/图标：使用 `elements[].centerX/centerY`（合并输出时为 `elements.elements[]`）；`label` 为融合后的按钮文字或附近图标标签。
    - 如果指定了 `--region x,y,w,h`，所有返回坐标仍是**原图/截屏图片坐标**，不要把区域偏移重复相加。
