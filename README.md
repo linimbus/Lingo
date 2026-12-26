@@ -174,6 +174,8 @@ lingo-cli screenshot --screen all --fullscreen --backend cpu
 | `--screen primary\|all\|<索引>` | 截屏目标：`primary`（默认主显示器）、`all`（全部显示器虚拟桌面）或 `info` 的 `screens[].index` |
 | `--fullscreen` | 截取所选屏幕目标的全屏；与 `--region` 互斥 |
 | `--region x,y,w,h` | 仅截取所选屏幕目标中的指定区域；返回坐标相对该截屏图片 |
+| `--save-image <文件>` | 将本次捕获的截图保存为 PNG |
+| `--window-process` / `--window-title` / `--window-class` / `--window-hwnd` | 只捕获匹配的窗口区域（返回坐标相对该窗口截图） |
 
 - `--fullscreen` 与 `--region` 互斥；都不指定时默认截取主显示器全屏。
 - `screenshot` 字段：`selection`、`screenIndex`、`deviceName`、`x/y/width/height`（截屏在虚拟桌面中的位置）、`captureMs`。
@@ -202,6 +204,54 @@ lingo-cli --data-dir D:\portable\data info
 - `elementCacheEnabled`、`elementCacheDirectory`、`elementCacheDefaultDirectory`、`elementCacheMaxFiles`
 - `ocrCacheEnabled`、`ocrCacheMaxFiles`、`ocrCacheDirectory`
 - 路径非法时另含 `elementCacheError`
+
+### `gui <动作>` — 统一 GUI 控制入口
+
+`lingo-cli gui` 将所有输入控制能力集中在同一命令入口下，动作通过第一个位置参数或 `--action` 指定；所有动作输出 JSON，支持 `--compact` 和 `-o/--output`，修改类动作支持 `--dry-run` 预演。
+
+| 动作 | 说明 |
+| --- | --- |
+| `windows` | 列出窗口（`--process`、`--title`、`--class`、`--all`） |
+| `focus` | 激活窗口（`--process`、`--title`、`--class`、`--hwnd`、`--timeout`、`--poll`） |
+| `launch` | 启动程序、打开文件或 URL（目标位置参数或 `--target`；`--args`、`--cwd`、`--wait-process`、`--wait-title`、`--timeout`） |
+| `close` / `minimize` / `maximize` / `restore` | 窗口关闭/最小化/最大化/还原（窗口选择器同上） |
+| `window-move` / `window-resize` | 移动窗口（`--x`、`--y`）/ 调整大小（`--width`、`--height`） |
+| `cursor` / `move` / `hover` | 获取或移动鼠标（`--x`、`--y`）；`hover --duration-ms` 悬停 |
+| `click` / `dblclick` / `rightclick` | 点击（`--x/--y` 或省略用当前光标、`--button left\|right\|middle`、`--count`、`--modifiers Ctrl,Shift,Alt`、`--hold-ms`） |
+| `mousedown` / `mouseup` | 单独按下/释放鼠标键 |
+| `drag` | 拖拽（`--from x,y --to x,y` 或 `--x1/--y1/--x2/--y2`；`--button`、`--modifiers`、`--duration-ms`、`--hold-ms`） |
+| `scroll` | 滚轮滚动（`--delta` 正数向上/右、负数向下/左；`--horizontal`；可选 `--x/--y`） |
+| `type` | 输入文本（`--text`、`--file`、`--stdin`、`--base64`；`--interval-ms`） |
+| `key` / `keydown` / `keyup` | 发送组合键（如 `Ctrl+V`、`Alt+N`；`--repeat`、`--hold-ms`）或单独按下/释放按键 |
+| `clipboard` | 读取剪贴板（默认），或 `--set-text`/`--text-file`/`--stdin`/`--base64` 设置文本、`--set-file <路径>` / `--set-files <路径...>` 设置文件、`--clear` 清空 |
+| `paste` | 发送 Ctrl+V；可先通过 `--text`/`--file`/`--stdin`/`--base64` 设置文本，或 `--files <路径...>` 设置文件列表后粘贴 |
+| `wait` | 固定等待毫秒数（`--ms` 或位置参数） |
+| `wait-for` | 等待窗口/OCR 文本/元素标签条件满足；支持 `--gone` 等待消失、`--timeout`、`--poll`、`--screen`、`--region`、`--language` |
+
+窗口选择器：`--process <进程名>`、`--title <标题子串>`、`--class <类名子串>`、`--hwnd <句柄（十进制或 0x 十六进制）>`。
+
+```powershell
+# 查看并激活微信窗口
+lingo-cli gui windows --process Weixin
+lingo-cli gui focus --process Weixin --timeout 5000
+
+# 点击、输入、组合键、拖拽、滚动
+lingo-cli gui click --x 920 --y 1307
+lingo-cli gui type --text "hello"
+lingo-cli gui key Ctrl+V
+lingo-cli gui drag --from 100,200 --to 500,300 --duration-ms 500
+lingo-cli gui scroll --x 550 --y 750 --delta 5
+
+# 剪贴板与文件粘贴
+lingo-cli gui clipboard --set-text "hello"
+lingo-cli gui clipboard --get
+lingo-cli gui clipboard --set-files D:\file.txt
+lingo-cli gui paste --files D:\file.txt
+
+# 等待条件并截图
+lingo-cli gui wait-for --process Weixin --title 选择文件 --timeout 5000
+lingo-cli screenshot --window-process Weixin --ocr --save-image wechat.png
+```
 
 ### 全局选项
 

@@ -88,6 +88,8 @@ lingo-cli screenshot --screen all --fullscreen --backend cpu
 | `--screen primary\|all\|<索引>` | 截屏目标：`primary`（默认主显示器）、`all`（全部显示器虚拟桌面）或 `info` 的 `screens[].index` |
 | `--fullscreen` | 截取所选屏幕目标的全屏；与 `--region` 互斥 |
 | `--region x,y,w,h` | 仅截取所选屏幕目标中的指定区域；返回坐标相对该截屏图片 |
+| `--save-image <文件>` | 将本次捕获的截图保存为 PNG |
+| `--window-process` / `--window-title` / `--window-class` / `--window-hwnd` | 只捕获匹配的窗口区域 |
 
 - `--fullscreen` 与 `--region` 互斥；都不指定时默认截取主显示器全屏。
 - `screenshot` 字段：`selection`、`screenIndex`、`deviceName`、`x/y/width/height`、`captureMs`。
@@ -116,6 +118,36 @@ lingo-cli --data-dir D:\portable\data info
 - `elementCacheEnabled`、`elementCacheDirectory`、`elementCacheDefaultDirectory`、`elementCacheMaxFiles`
 - `ocrCacheEnabled`、`ocrCacheMaxFiles`、`ocrCacheDirectory`
 - 路径非法时另含 `elementCacheError`
+
+### `gui <动作>` — 统一 GUI 控制入口
+
+所有窗口/鼠标/键盘/剪贴板/等待操作通过 `lingo-cli gui <动作>` 执行，输出 JSON，支持 `--compact`、`-o/--output`；修改类动作支持 `--dry-run`。
+
+常用动作：
+
+- `windows`：列出窗口（`--process`、`--title`、`--class`、`--all`）
+- `focus`：激活窗口（选择器 + `--timeout`、`--poll`）
+- `launch`：启动程序/打开文件或 URL（`--args`、`--cwd`、`--wait-process`、`--wait-title`）
+- `close` / `minimize` / `maximize` / `restore` / `window-move` / `window-resize`：窗口管理
+- `cursor` / `move` / `hover`：鼠标位置、移动、悬停
+- `click` / `dblclick` / `rightclick` / `mousedown` / `mouseup` / `drag` / `scroll`：鼠标操作（支持修饰键、按住时间、拖拽、水平滚动）
+- `type` / `key` / `keydown` / `keyup`：文本输入（`--text`、`--file`、`--stdin`、`--base64`）与组合键
+- `clipboard`：读取/设置文本或文件列表（`--set-text`、`--set-file`、`--set-files`、`--clear`）
+- `paste`：发送 Ctrl+V（可用 `--text`/`--file`/`--stdin`/`--base64` 或 `--files <路径...>` 先设置剪贴板）
+- `wait`：固定等待毫秒数；`wait-for`：等待窗口/文本/元素标签出现或消失（`--gone`、`--timeout`、`--poll`、`--element-label`）
+
+窗口选择器：`--process`、`--title`、`--class`、`--hwnd`。
+
+```powershell
+lingo-cli gui focus --process Weixin --timeout 5000
+lingo-cli gui click --x 920 --y 1307
+lingo-cli gui type --text "hello"
+lingo-cli gui key Ctrl+V
+lingo-cli gui drag --from 100,200 --to 500,300
+lingo-cli gui clipboard --set-files D:\file.txt
+lingo-cli gui paste --files D:\file.txt
+lingo-cli gui wait-for --process Weixin --title 选择文件 --timeout 5000
+```
 
 ### 全局选项
 

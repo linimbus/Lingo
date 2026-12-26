@@ -167,45 +167,53 @@ public static class ScreenCaptureService
             selectionLabel = screenIndex.ToString(CultureInfo.InvariantCulture);
         }
 
-        if (bounds.Width <= 0 || bounds.Height <= 0)
+        return CaptureBounds(bounds.Left, bounds.Top, bounds.Width, bounds.Height, selectionLabel, screenIndex, deviceName);
+    }
+
+    /// <summary>Captures an arbitrary desktop rectangle (used for window capture and screen targets).</summary>
+    public static CapturedScreen CaptureBounds(
+        int x, int y, int width, int height, string selection, int screenIndex, string deviceName)
+    {
+        EnsureDpiAwareness();
+        if (width <= 0 || height <= 0)
         {
             throw new LingoException("截屏区域尺寸无效。");
         }
 
-        if ((long)bounds.Width * bounds.Height > 200_000_000)
+        if ((long)width * height > 200_000_000)
         {
-            throw new LingoException($"截屏尺寸过大（{bounds.Width}×{bounds.Height}），最大支持 2 亿像素。");
+            throw new LingoException($"截屏尺寸过大（{width}×{height}），最大支持 2 亿像素。");
         }
 
         long started = Stopwatch.GetTimestamp();
         try
         {
-            using var bitmap = new Bitmap(bounds.Width, bounds.Height, PixelFormat.Format32bppRgb);
+            using var bitmap = new Bitmap(width, height, PixelFormat.Format32bppRgb);
             using (Graphics graphics = Graphics.FromImage(bitmap))
             {
                 graphics.CompositingMode = System.Drawing.Drawing2D.CompositingMode.SourceCopy;
                 graphics.CopyFromScreen(
-                    bounds.Left, bounds.Top, 0, 0, new Size(bounds.Width, bounds.Height), CopyPixelOperation.SourceCopy);
+                    x, y, 0, 0, new Size(width, height), CopyPixelOperation.SourceCopy);
             }
 
-            byte[] bgra = new byte[bounds.Width * bounds.Height * 4];
+            byte[] bgra = new byte[width * height * 4];
             BitmapData data = bitmap.LockBits(
-                new Rectangle(0, 0, bounds.Width, bounds.Height), ImageLockMode.ReadOnly, PixelFormat.Format32bppRgb);
+                new Rectangle(0, 0, width, height), ImageLockMode.ReadOnly, PixelFormat.Format32bppRgb);
             try
             {
-                int rowBytes = bounds.Width * 4;
+                int rowBytes = width * 4;
                 if (data.Stride == rowBytes)
                 {
                     Marshal.Copy(data.Scan0, bgra, 0, bgra.Length);
                 }
                 else
                 {
-                    for (int y = 0; y < bounds.Height; y++)
+                    for (int row = 0; row < height; row++)
                     {
                         Marshal.Copy(
-                            IntPtr.Add(data.Scan0, y * data.Stride),
+                            IntPtr.Add(data.Scan0, row * data.Stride),
                             bgra,
-                            y * rowBytes,
+                            row * rowBytes,
                             rowBytes);
                     }
                 }
@@ -224,17 +232,17 @@ public static class ScreenCaptureService
             return new CapturedScreen
             {
                 Bgra = bgra,
-                Width = bounds.Width,
-                Height = bounds.Height,
+                Width = width,
+                Height = height,
                 Screenshot = new ScreenshotInfo
                 {
-                    Selection = selectionLabel,
+                    Selection = selection,
                     ScreenIndex = screenIndex,
                     DeviceName = deviceName,
-                    X = bounds.X,
-                    Y = bounds.Y,
-                    Width = bounds.Width,
-                    Height = bounds.Height,
+                    X = x,
+                    Y = y,
+                    Width = width,
+                    Height = height,
                     CaptureMs = captureMs,
                 },
             };
