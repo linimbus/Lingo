@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -115,6 +116,15 @@ public static class InputAutomationService
     private static extern IntPtr SetFocus(IntPtr hWnd);
 
     [DllImport("user32.dll")]
+    private static extern IntPtr SetActiveWindow(IntPtr hWnd);
+
+    [DllImport("user32.dll")]
+    private static extern void SwitchToThisWindow(IntPtr hWnd, bool altTab);
+
+    [DllImport("user32.dll")]
+    private static extern bool PeekMessage(out NativeMessage msg, IntPtr hWnd, uint wMsgFilterMin, uint wMsgFilterMax, uint wRemoveMsg);
+
+    [DllImport("user32.dll")]
     private static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int x, int y, int cx, int cy, uint uFlags);
 
     [DllImport("user32.dll")]
@@ -181,6 +191,18 @@ public static class InputAutomationService
         public int Top;
         public int Right;
         public int Bottom;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct NativeMessage
+    {
+        public IntPtr Hwnd;
+        public uint Message;
+        public IntPtr WParam;
+        public IntPtr LParam;
+        public uint Time;
+        public int X;
+        public int Y;
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -267,9 +289,46 @@ public static class InputAutomationService
         return point;
     }
 
+    public static bool IsSecureDesktopActive()
+    {
+        IntPtr foreground = GetForegroundWindow();
+        if (foreground == IntPtr.Zero)
+        {
+            return false;
+        }
+
+        GetWindowThreadProcessId(foreground, out uint processId);
+        try
+        {
+            string name = Process.GetProcessById((int)processId).ProcessName;
+            return string.Equals(name, "LockApp", StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(name, "LogonUI", StringComparison.OrdinalIgnoreCase);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    public static void EnsureInteractiveDesktop()
+    {
+        if (IsSecureDesktopActive())
+        {
+            throw new LingoException(
+                "当前桌面处于锁屏/安全桌面（LockApp/LogonUI），Windows 会阻止模拟鼠标键盘输入；请先解锁并保持交互式桌面会话，再重试动作链。");
+        }
+    }
+
+    private static string InputError(string message)
+    {
+        int code = Marshal.GetLastWin32Error();
+        return code == 0 ? message + "。" : message + "：" + new Win32Exception(code).Message + "。";
+    }
+
     public static void MoveMouse(int x, int y)
     {
         EnsureDpiAwareness();
+        EnsureInteractiveDesktop();
         if (!SetCursorPos(x, y))
         {
             throw new LingoException($"无法移动鼠标到 ({x},{y})。");
@@ -312,6 +371,7 @@ public static class InputAutomationService
     public static void Click(int x, int y, string button, int count, string? modifiers = null, int holdMs = 50)
     {
         EnsureDpiAwareness();
+        EnsureInteractiveDesktop();
         (uint down, uint up) = MouseButtonFlags(button);
         var modKeys = ParseModifiers(modifiers);
         MoveMouse(x, y);
@@ -340,6 +400,7 @@ public static class InputAutomationService
     public static void MouseDown(int? x, int? y, string button)
     {
         EnsureDpiAwareness();
+        EnsureInteractiveDesktop();
         if (x.HasValue && y.HasValue)
         {
             MoveMouse(x.Value, y.Value);
@@ -353,6 +414,7 @@ public static class InputAutomationService
     public static void MouseUp(int? x, int? y, string button)
     {
         EnsureDpiAwareness();
+        EnsureInteractiveDesktop();
         if (x.HasValue && y.HasValue)
         {
             MoveMouse(x.Value, y.Value);
@@ -368,6 +430,7 @@ public static class InputAutomationService
         string? modifiers, int durationMs, int holdMs)
     {
         EnsureDpiAwareness();
+        EnsureInteractiveDesktop();
         (uint down, uint up) = MouseButtonFlags(button);
         var modKeys = ParseModifiers(modifiers);
         MoveMouse(fromX, fromY);
@@ -407,6 +470,7 @@ public static class InputAutomationService
     public static void Scroll(int? x, int? y, int notches, bool horizontal)
     {
         EnsureDpiAwareness();
+        EnsureInteractiveDesktop();
         if (x.HasValue && y.HasValue)
         {
             MoveMouse(x.Value, y.Value);
@@ -445,7 +509,7 @@ public static class InputAutomationService
         uint sent = SendInput(1, new[] { input }, Marshal.SizeOf<Input>());
         if (sent == 0)
         {
-            throw new LingoException("发送鼠标输入失败。");
+            throw new LingoException(InputError("发送鼠标输入失败"));
         }
     }
 
@@ -456,6 +520,7 @@ public static class InputAutomationService
     public static void TypeText(string text, int intervalMs = 8)
     {
         EnsureDpiAwareness();
+        EnsureInteractiveDesktop();
         if (string.IsNullOrEmpty(text))
         {
             return;
@@ -491,13 +556,14 @@ public static class InputAutomationService
         uint sent = SendInput(2, new[] { down, up }, Marshal.SizeOf<Input>());
         if (sent == 0)
         {
-            throw new LingoException("发送键盘输入失败。");
+            throw new LingoException(InputError("发送键盘输入失败"));
         }
     }
 
     public static void PressKey(string combo, int repeat = 1, int holdMs = 0)
     {
         EnsureDpiAwareness();
+        EnsureInteractiveDesktop();
         (List<ushort> modifiers, ushort key) = ParseCombo(combo);
         int times = Math.Clamp(repeat, 1, 50);
         for (int r = 0; r < times; r++)
@@ -526,6 +592,7 @@ public static class InputAutomationService
     public static void KeyDown(string combo)
     {
         EnsureDpiAwareness();
+        EnsureInteractiveDesktop();
         (List<ushort> modifiers, ushort key) = ParseCombo(combo);
         PressModifiers(modifiers);
         SendVirtualKey(key, up: false);
@@ -535,6 +602,7 @@ public static class InputAutomationService
     public static void KeyUp(string combo)
     {
         EnsureDpiAwareness();
+        EnsureInteractiveDesktop();
         (List<ushort> modifiers, ushort key) = ParseCombo(combo);
         SendVirtualKey(key, up: true);
         ReleaseModifiers(modifiers);
@@ -603,7 +671,7 @@ public static class InputAutomationService
         uint sent = SendInput(1, new[] { input }, Marshal.SizeOf<Input>());
         if (sent == 0)
         {
-            throw new LingoException("发送键盘输入失败。");
+            throw new LingoException(InputError("发送键盘输入失败"));
         }
     }
 
@@ -796,6 +864,7 @@ public static class InputAutomationService
             throw new LingoException("未找到匹配的窗口。");
         }
 
+        EnsureInteractiveDesktop();
         var handle = new IntPtr(match.Hwnd);
         if (IsIconic(handle))
         {
@@ -806,24 +875,39 @@ public static class InputAutomationService
             ShowWindow(handle, SwShow);
         }
 
-        SetWindowPos(handle, HwndTopMost, 0, 0, 0, 0, SwpNoMove | SwpNoSize | SwpShowWindow);
+        // Make sure this thread has a message queue before AttachThreadInput.
+        PeekMessage(out _, IntPtr.Zero, 0, 0, 0);
         uint ignored;
         IntPtr foreground = GetForegroundWindow();
         uint foregroundThread = foreground == IntPtr.Zero ? 0 : GetWindowThreadProcessId(foreground, out ignored);
+        uint targetThread = GetWindowThreadProcessId(handle, out ignored);
         uint currentThread = GetCurrentThreadId();
-        bool attached = foregroundThread != 0 && foregroundThread != currentThread &&
+        bool attachedForeground = foregroundThread != 0 && foregroundThread != currentThread &&
             AttachThreadInput(currentThread, foregroundThread, true);
+        bool attachedTarget = targetThread != 0 && targetThread != currentThread &&
+            AttachThreadInput(currentThread, targetThread, true);
         try
         {
+            SetWindowPos(handle, HwndTopMost, 0, 0, 0, 0, SwpNoMove | SwpNoSize | SwpShowWindow);
             keybd_event(0x12, 0, 0, UIntPtr.Zero);
             keybd_event(0x12, 0, KeyEventFKeyUp, UIntPtr.Zero);
             BringWindowToTop(handle);
             SetForegroundWindow(handle);
+            SetActiveWindow(handle);
             SetFocus(handle);
+            if (GetForegroundWindow() != handle)
+            {
+                SwitchToThisWindow(handle, true);
+            }
         }
         finally
         {
-            if (attached)
+            if (attachedTarget)
+            {
+                AttachThreadInput(currentThread, targetThread, false);
+            }
+
+            if (attachedForeground)
             {
                 AttachThreadInput(currentThread, foregroundThread, false);
             }

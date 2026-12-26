@@ -82,7 +82,7 @@ lingo-cli --version
 | --- | --- |
 | `windows` | `process`、`title`、`class`/`className`、`all`/`includeAll` |
 | `focus` | 窗口选择器、`timeout`、`poll` |
-| `launch` | `target`、`args`（字符串或数组）、`cwd`、`waitProcess`、`waitTitle`、`timeout`、`poll` |
+| `launch` | `target`、`args`（字符串或数组）、`cwd`、`waitProcess`、`waitTitle`、`focus`（默认 `true`，等待到窗口后自动前台聚焦）、`timeout`、`poll` |
 | `close` / `minimize` / `maximize` / `restore` | 窗口选择器、`timeout`、`poll` |
 | `window-move` / `window-resize` | 窗口选择器；`x`,`y` 或 `width`,`height` |
 | `cursor` | 无字段获取光标位置；或 `x`,`y` 移动光标 |
@@ -271,5 +271,6 @@ lingo-cli --version
 - **模型缺失**：将模型包解压到 `lingo-cli.exe` 同级形成 `Models\icon_detect_v3.onnx`，或在 JSON 中用 `model` / `LINGO_ICON_MODEL` / `settings.json` 的 `elementModelPath` 指定。
 - **OCR 语言不可用**：用 `info` 动作查看 `ocrLanguages[]`，在 Windows 设置中安装对应语言及“光学字符识别”功能。
 - **元素识别慢/内存高**：降低 `inputSize`（如 640）或使用 `region`；高分辨率推荐 960 与 DirectML；重复识别会命中缓存（`cacheHit: true`），可用 `cacheDir` 或 `noCache: true` 控制。
-- **截屏失败/黑屏**：请确认处于已登录的交互式桌面会话，锁屏或服务会话可能无法截屏。
+- **截屏失败/黑屏或鼠标键盘无反应**：请确认处于已解锁的交互式桌面会话；锁屏/安全桌面（`LockApp` / `LogonUI`）会阻止模拟输入，`info` 返回 `secureDesktop: true` 与 `foregroundWindow`，`focus`/`click`/`type`/`key` 会返回明确错误。用 `launch` 打开界面时建议指定 `waitProcess`/`waitTitle`，默认会自动聚焦等待到的窗口（`focus: false` 可关闭）。
+- **点击位置不对**：如果是窗口截图/区域识别结果，使用 `screenCenterX`/`screenCenterY`（或 `centerX` + `originX`）作为 `click` 坐标；仅使用窗口内相对坐标会点到别处。
 - **坐标用法**：截屏/窗口/区域结果坐标可结合 `originX`/`originY` 或直接使用 `screenCenterX`/`screenCenterY` 作为 `click` 坐标。

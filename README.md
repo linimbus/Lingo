@@ -100,7 +100,7 @@ lingo-cli --version
 | --- | --- |
 | `windows` | `process`、`title`、`class`/`className`、`all`/`includeAll` |
 | `focus` | 窗口选择器、`timeout`、`poll` |
-| `launch` | `target`、`args`、`cwd`、`waitProcess`、`waitTitle`、`timeout`、`poll` |
+| `launch` | `target`、`args`、`cwd`、`waitProcess`、`waitTitle`、`focus`（默认 `true`，等待到窗口后自动前台聚焦）、`timeout`、`poll` |
 | `close` / `minimize` / `maximize` / `restore` | 窗口选择器、`timeout`、`poll` |
 | `window-move` / `window-resize` | 窗口选择器、`x`/`y` 或 `width`/`height` |
 | `cursor` / `move` / `hover` | `x`、`y`、`durationMs`（`cursor` 可省略坐标获取当前位置） |
@@ -321,7 +321,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\publish-cli.ps1
 - **模型缺失**：CLI zip 不包含模型。将 `lingo-models-<版本>.zip` 解压到同一目录，或在 JSON 中使用 `model` / `LINGO_ICON_MODEL` / `settings.json` 的 `elementModelPath` 指定；仅 OCR 动作不受影响。
 - **OCR 语言不可用**：通过 `info` 动作查看 `ocrLanguages[]`；在 Windows 设置 → 时间和语言 → 语言和区域安装对应语言及“光学字符识别”功能，或省略 `language` 使用系统默认。
 - **元素识别较慢/内存高**：降低 `inputSize`（如 640）或使用 `region`；高分辨率桌面推荐 960 与 DirectML。重复识别会命中缓存（`cacheHit: true`）；可用 `cacheDir` 指定缓存目录或 `noCache: true` 临时关闭。
-- **截屏失败/黑屏**：请在已登录的交互式桌面会话中运行；锁屏或服务会话可能无法截取屏幕。多显示器可通过 `info` 查看 `screens[]` 后在动作中使用 `screen`。
+- **截屏失败/黑屏或无法点击输入**：请在已解锁的交互式桌面会话中运行；锁屏/安全桌面（`LockApp` / `LogonUI`）下 Windows 会阻止模拟鼠标键盘，`info` 动作会返回 `secureDesktop: true` 与 `foregroundWindow` 便于诊断，`focus`/`click`/`type` 等动作会返回明确错误。多显示器可通过 `info` 查看 `screens[]` 后在动作中使用 `screen`。使用 `launch` 打开界面时建议同时指定 `waitProcess`/`waitTitle`，动作会自动聚焦等待到的窗口（可用 `focus: false` 关闭）。
 - **图片格式**：支持 PNG/JPEG/BMP/GIF/TIFF；最大 200,000,000 像素；输出 UTF-8 JSON。
 - **模型许可**：`icon_detect_v3` 来自 Microsoft OmniParser v2，MIT License；许可文本随模型包提供。
 

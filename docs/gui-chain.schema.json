@@ -178,6 +178,7 @@
         "cwd": { "type": "string" },
         "waitProcess": { "type": "string" },
         "waitTitle": { "type": "string" },
+        "focus": { "type": "boolean", "description": "Launch action: focus the matched wait window automatically (default true)." },
         "x": { "type": "integer" },
         "y": { "type": "integer" },
         "width": { "type": "integer", "minimum": 1 },

@@ -808,7 +808,7 @@ internal static partial class Program
             case "focus":
                 return GuiStepFocus(step, dryRun, token);
             case "launch":
-                return GuiStepLaunch(step, token);
+                return GuiStepLaunch(step, dryRun, token);
             case "close":
             case "minimize":
             case "maximize":
@@ -947,7 +947,7 @@ internal static partial class Program
         return new JsonObject { ["window"] = WindowToNode(info) };
     }
 
-    private static JsonObject GuiStepLaunch(StepArgs step, CancellationToken token)
+    private static JsonObject GuiStepLaunch(StepArgs step, bool dryRun, CancellationToken token)
     {
         string target = step.RequireString("target");
         string? extraArgs = null;
@@ -973,10 +973,27 @@ internal static partial class Program
             }
         }
 
-        int? pid = InputAutomationService.Launch(target, extraArgs, step.GetString("cwd"));
-        WindowMatchInfo? window = null;
         string? waitProcess = step.GetString("waitProcess");
         string? waitTitle = step.GetString("waitTitle");
+        bool autoFocus = step.GetBool("focus", true);
+        if (dryRun)
+        {
+            return new JsonObject
+            {
+                ["evaluated"] = false,
+                ["target"] = target,
+                ["args"] = extraArgs,
+                ["cwd"] = step.GetString("cwd"),
+                ["waitProcess"] = waitProcess,
+                ["waitTitle"] = waitTitle,
+                ["focus"] = autoFocus,
+                ["pid"] = null,
+                ["window"] = null,
+            };
+        }
+
+        int? pid = InputAutomationService.Launch(target, extraArgs, step.GetString("cwd"));
+        WindowMatchInfo? window = null;
         if (!string.IsNullOrWhiteSpace(waitProcess) || !string.IsNullOrWhiteSpace(waitTitle))
         {
             int timeout = step.GetInt("timeout", 0, 600000) ?? 5000;
@@ -1000,10 +1017,21 @@ internal static partial class Program
             }
         }
 
+        if (window is not null && autoFocus)
+        {
+            window = InputAutomationService.FocusWindow(null, null, null, window.Hwnd);
+            if (!window.Foreground)
+            {
+                throw new LingoException("已启动目标，但未能将窗口切换为前台窗口。");
+            }
+        }
+
         return new JsonObject
         {
+            ["evaluated"] = true,
             ["target"] = target,
             ["pid"] = pid,
+            ["focus"] = autoFocus,
             ["window"] = window is null ? null : WindowToNode(window),
         };
     }
@@ -2473,10 +2501,13 @@ internal static partial class Program
                 : "directml";
         IReadOnlyList<ScreenInfo> screens = ScreenCaptureService.GetScreens();
         OcrRegionInfo virtualScreen = ScreenCaptureService.GetVirtualScreenBounds();
+        WindowMatchInfo? foreground = InputAutomationService.GetForegroundWindowInfo();
         var info = new JsonObject
         {
             ["evaluated"] = true,
             ["version"] = CliVersion(),
+            ["secureDesktop"] = InputAutomationService.IsSecureDesktopActive(),
+            ["foregroundWindow"] = foreground is null ? null : WindowToNode(foreground),
             ["ocrLanguages"] = new JsonArray(OcrService.GetAvailableLanguages()
                 .Select(lang => (JsonNode?)JsonValue.Create(lang)).ToArray()),
             ["ocrDefaultLanguage"] = string.IsNullOrWhiteSpace(settings.OcrDefaultLanguage)

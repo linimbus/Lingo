@@ -641,6 +641,19 @@ try {
         Assert-Equal $steps[4].evaluated $false "gui_chain wait-for dryRun not evaluated"
     }
 
+    Run-Test "launch_dry_run_has_no_side_effects" {
+        $step = Get-ActionJson -Chain @{
+            compact = $true
+            dryRun = $true
+            steps = @(@{ action = "launch"; target = "nonexistent-lingo-test.exe"; args = @("--demo"); waitProcess = "nonexistent-lingo-test"; focus = $true })
+        }
+        Assert-Equal $step.evaluated $false "launch dryRun evaluated"
+        Assert-Equal $step.target "nonexistent-lingo-test.exe" "launch dryRun target"
+        Assert-Equal $step.focus $true "launch dryRun focus"
+        Assert-Equal $step.pid $null "launch dryRun pid"
+        Assert-Equal $step.window $null "launch dryRun window"
+    }
+
     Run-Test "gui_chain_validation_and_safety" {
         $unknownRes = Invoke-ChainText -JsonText '{"dryRun":true,"compact":true,"steps":[{"action":"no-such-action"},{"action":"cursor"}]}'
         Assert-ExitCode $unknownRes 1 "unknown action"
@@ -829,6 +842,8 @@ try {
         Assert-HasProperty $json "virtualScreen" "info"
         Assert-HasProperty $json "modelAvailable" "info"
         Assert-HasProperty $json "dataDirectory" "info"
+        Assert-HasProperty $json "secureDesktop" "info"
+        Assert-HasProperty $json "foregroundWindow" "info"
         Assert-True (@($json.screens).Count -ge 1) "info should report at least one screen"
     }
 
