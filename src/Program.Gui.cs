@@ -19,12 +19,21 @@ internal static partial class Program
 
     private readonly struct StepArgs
     {
+        private static readonly HashSet<string> RootOnlyKeys = new(StringComparer.OrdinalIgnoreCase)
+        {
+            "steps", "stopOnError", "dryRun", "compact", "output", "outputPath", "dataDir", "data-dir",
+            "allowActions", "denyActions", "blockDangerousKeys", "timeoutMs",
+            "delayBetweenMs", "defaultDelayMs",
+        };
+
         private readonly JsonElement _element;
+        private readonly JsonElement _fallback;
         private readonly string _context;
 
-        public StepArgs(JsonElement element, string context)
+        public StepArgs(JsonElement element, string context, JsonElement fallback = default)
         {
             _element = element;
+            _fallback = fallback;
             _context = context;
         }
 
@@ -33,16 +42,34 @@ internal static partial class Program
 
         public bool TryGetValue(out JsonElement value, params string[] names)
         {
-            if (_element.ValueKind == JsonValueKind.Object)
+            if (TryGetProperty(_element, names, out value))
+            {
+                return true;
+            }
+
+            if (_fallback.ValueKind == JsonValueKind.Object &&
+                !(names.Length > 0 && RootOnlyKeys.Contains(names[0])) &&
+                TryGetProperty(_fallback, names, out value))
+            {
+                return true;
+            }
+
+            value = default;
+            return false;
+        }
+
+        private static bool TryGetProperty(JsonElement element, string[] names, out JsonElement value)
+        {
+            if (element.ValueKind == JsonValueKind.Object)
             {
                 foreach (string name in names)
                 {
-                    if (_element.TryGetProperty(name, out value))
+                    if (element.TryGetProperty(name, out value))
                     {
                         return true;
                     }
 
-                    foreach (JsonProperty property in _element.EnumerateObject())
+                    foreach (JsonProperty property in element.EnumerateObject())
                     {
                         if (string.Equals(property.Name, name, StringComparison.OrdinalIgnoreCase))
                         {
@@ -336,15 +363,69 @@ internal static partial class Program
         }
     }
 
-    private static HashSet<string>? ParseActionSet(string? raw)
+    private static readonly string[] RootAllowedKeys =
     {
-        if (string.IsNullOrWhiteSpace(raw))
+        "dataDir", "dryRun", "output", "compact", "stopOnError",
+        "delayBetweenMs", "defaultDelayMs", "timeoutMs",
+        "allowActions", "denyActions", "blockDangerousKeys",
+        "language", "languageTag", "model", "cacheDir", "noCache",
+        "backend", "inputSize", "confidence", "iou", "maxDetections",
+        "steps",
+    };
+
+    private static void ValidateRootKeys(JsonElement root)
+    {
+        var allowed = new HashSet<string>(RootAllowedKeys, StringComparer.OrdinalIgnoreCase);
+        foreach (JsonProperty property in root.EnumerateObject())
+        {
+            if (!allowed.Contains(property.Name))
+            {
+                throw new CliUsageException($"未知顶层字段：{property.Name}");
+            }
+        }
+    }
+
+    private static HashSet<string>? ParseActionSet(StepArgs root, params string[] names)
+    {
+        if (!root.TryGetValue(out JsonElement value, names) || value.ValueKind == JsonValueKind.Null)
+        {
+            return null;
+        }
+
+        var parts = new List<string>();
+        if (value.ValueKind == JsonValueKind.String)
+        {
+            parts.AddRange((value.GetString() ?? string.Empty)
+                .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
+        }
+        else if (value.ValueKind == JsonValueKind.Array)
+        {
+            foreach (JsonElement item in value.EnumerateArray())
+            {
+                if (item.ValueKind != JsonValueKind.String)
+                {
+                    throw new CliUsageException($"{names[0]} 数组元素必须是字符串。");
+                }
+
+                string? text = item.GetString();
+                if (!string.IsNullOrWhiteSpace(text))
+                {
+                    parts.Add(text.Trim());
+                }
+            }
+        }
+        else
+        {
+            throw new CliUsageException($"{names[0]} 必须是字符串数组或逗号分隔字符串。");
+        }
+
+        if (parts.Count == 0)
         {
             return null;
         }
 
         var set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (string part in raw.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        foreach (string part in parts)
         {
             set.Add(part.ToLowerInvariant().Replace('_', '-'));
         }
@@ -442,60 +523,11 @@ internal static partial class Program
         }
     }
 
-    private static async Task<int> RunGuiAsync(ParsedArgs args)
+    private static async Task<int> RunChainAsync(string jsonText)
     {
-        args.EnsureOnly(
-            "--file", "-f", "--json", "--stdin", "--dry-run", "--compact", "-o", "--output",
-            "--allow-actions", "--deny-actions", "--block-dangerous-keys", "--timeout-ms");
-        string? jsonArgument = args.Get("--json");
-        string? fileOption = args.GetAny("--file", "-f");
-        bool stdin = args.Flag("--stdin");
-        if (args.Positionals.Count > 0)
-        {
-            if (args.Positionals.Count == 1 && jsonArgument is null && fileOption is null && !stdin)
-            {
-                fileOption = args.Positionals[0];
-            }
-            else
-            {
-                throw new CliUsageException($"gui 只接受一个 JSON 输入源（--json、--file 或 --stdin）：{args.Positionals[0]}");
-            }
-        }
-
-        int sourceCount = (jsonArgument is null ? 0 : 1) + (fileOption is null ? 0 : 1) + (stdin ? 1 : 0);
-        if (sourceCount != 1)
-        {
-            throw new CliUsageException("gui 需要且只能指定一种 JSON 输入方式：--json <JSON>、--file/-f <文件> 或 --stdin。");
-        }
-
-        HashSet<string>? allowActions = ParseActionSet(args.Get("--allow-actions"));
-        HashSet<string>? denyActions = ParseActionSet(args.Get("--deny-actions"));
-        bool blockDangerousKeys = args.Flag("--block-dangerous-keys");
-        int? chainTimeoutMs = ParseOptionalInt(args, "--timeout-ms", 1, 3600000);
-
-        string jsonText;
-        if (stdin)
-        {
-            jsonText = Console.In.ReadToEnd();
-        }
-        else if (fileOption is not null)
-        {
-            string fullPath = Path.GetFullPath(fileOption.Trim().Trim('"'));
-            if (!File.Exists(fullPath))
-            {
-                throw new FileNotFoundException($"JSON 文件不存在：{fullPath}", fullPath);
-            }
-
-            jsonText = File.ReadAllText(fullPath, Encoding.UTF8);
-        }
-        else
-        {
-            jsonText = jsonArgument ?? string.Empty;
-        }
-
         if (string.IsNullOrWhiteSpace(jsonText))
         {
-            throw new CliUsageException("GUI JSON 内容不能为空。");
+            throw new CliUsageException("JSON 输入不能为空。");
         }
 
         JsonDocument document;
@@ -509,71 +541,93 @@ internal static partial class Program
         }
         catch (JsonException ex)
         {
-            throw new CliUsageException($"GUI JSON 解析失败：{ex.Message}");
+            throw new CliUsageException($"JSON 解析失败：{ex.Message}");
         }
 
-        using var cts = new CancellationTokenSource();
-        bool cancellationRequested = false;
-        bool timedOut = false;
-        ConsoleCancelEventHandler cancelHandler = (_, e) =>
+        using (document)
         {
-            e.Cancel = true;
-            cancellationRequested = true;
-            cts.Cancel();
-        };
-        Console.CancelKeyPress += cancelHandler;
-        System.Threading.Timer? timeoutTimer = null;
-        if (chainTimeoutMs.HasValue)
-        {
-            timeoutTimer = new System.Threading.Timer(_ =>
+            JsonElement root = document.RootElement;
+            if (root.ValueKind != JsonValueKind.Object)
             {
-                timedOut = true;
+                throw new CliUsageException("JSON 顶层必须是对象。");
+            }
+
+            ValidateRootKeys(root);
+            var rootArgs = new StepArgs(root, "JSON");
+            string? dataDir = rootArgs.GetString("dataDir");
+            if (!string.IsNullOrWhiteSpace(dataDir))
+            {
                 try
                 {
-                    cts.Cancel();
+                    AppPaths.Configure(dataDir);
                 }
-                catch (ObjectDisposedException)
+                catch (Exception ex) when (ex is ArgumentException or NotSupportedException or
+                                               PathTooLongException or System.Security.SecurityException or IOException)
                 {
-                    // chain already finished
+                    throw new CliUsageException($"dataDir 无效：{ex.Message}");
                 }
-            }, null, chainTimeoutMs.Value, Timeout.Infinite);
-        }
+            }
 
-        try
-        {
-            using (document)
+            if (!rootArgs.TryGetValue(out JsonElement stepsElement, "steps"))
             {
-                JsonElement root = document.RootElement;
-                if (root.ValueKind != JsonValueKind.Object)
-                {
-                    throw new CliUsageException("GUI JSON 顶层必须是对象。");
-                }
+                throw new CliUsageException("JSON 缺少 steps 动作数组。");
+            }
 
-                var rootArgs = new StepArgs(root, "GUI JSON");
-                if (!rootArgs.TryGetValue(out JsonElement stepsElement, "steps"))
-                {
-                    throw new CliUsageException("GUI JSON 缺少 steps 动作数组。");
-                }
+            if (stepsElement.ValueKind != JsonValueKind.Array)
+            {
+                throw new CliUsageException("JSON 的 steps 必须是数组。");
+            }
 
-                if (stepsElement.ValueKind != JsonValueKind.Array)
-                {
-                    throw new CliUsageException("GUI JSON 的 steps 必须是数组。");
-                }
+            int totalSteps = stepsElement.GetArrayLength();
+            if (totalSteps == 0)
+            {
+                throw new CliUsageException("JSON 的 steps 不能为空数组。");
+            }
 
-                int totalSteps = stepsElement.GetArrayLength();
-                if (totalSteps == 0)
-                {
-                    throw new CliUsageException("GUI JSON 的 steps 不能为空数组。");
-                }
+            if (totalSteps > 1000)
+            {
+                throw new CliUsageException("JSON 动作链最多支持 1000 步。");
+            }
 
-                if (totalSteps > 1000)
-                {
-                    throw new CliUsageException("GUI JSON 的动作链最多支持 1000 步。");
-                }
+            bool stopOnError = rootArgs.GetBool("stopOnError", true);
+            DelayRange? defaultDelayBetween = rootArgs.GetDelay("delayBetweenMs", "defaultDelayMs");
+            bool globalDryRun = rootArgs.GetBool("dryRun");
+            bool compact = rootArgs.GetBool("compact");
+            string? outputPath = rootArgs.GetString("output");
+            HashSet<string>? allowActions = ParseActionSet(rootArgs, "allowActions");
+            HashSet<string>? denyActions = ParseActionSet(rootArgs, "denyActions");
+            bool blockDangerousKeys = rootArgs.GetBool("blockDangerousKeys");
+            int? chainTimeoutMs = rootArgs.GetInt("timeoutMs", 1, 3600000);
 
-                bool stopOnError = rootArgs.GetBool("stopOnError", true);
-                DelayRange? defaultDelayBetween = rootArgs.GetDelay("delayBetweenMs", "defaultDelayMs");
-                bool globalDryRun = args.Flag("--dry-run");
+            using var cts = new CancellationTokenSource();
+            bool cancellationRequested = false;
+            bool timedOut = false;
+            ConsoleCancelEventHandler cancelHandler = (_, e) =>
+            {
+                e.Cancel = true;
+                cancellationRequested = true;
+                cts.Cancel();
+            };
+            Console.CancelKeyPress += cancelHandler;
+            System.Threading.Timer? timeoutTimer = null;
+            if (chainTimeoutMs.HasValue)
+            {
+                timeoutTimer = new System.Threading.Timer(_ =>
+                {
+                    timedOut = true;
+                    try
+                    {
+                        cts.Cancel();
+                    }
+                    catch (ObjectDisposedException)
+                    {
+                        // chain already finished
+                    }
+                }, null, chainTimeoutMs.Value, Timeout.Infinite);
+            }
+
+            try
+            {
                 var stepResults = new JsonArray();
                 using var context = new GuiChainContext();
                 bool allOk = true;
@@ -600,7 +654,7 @@ internal static partial class Program
                         break;
                     }
 
-                    var step = new StepArgs(stepElement, contextLabel);
+                    var step = new StepArgs(stepElement, contextLabel, root);
                     string action = step.RequireString("action").Trim().ToLowerInvariant().Replace('_', '-');
                     if (action == "waitfor")
                     {
@@ -626,12 +680,12 @@ internal static partial class Program
                         token.ThrowIfCancellationRequested();
                         if (allowActions is not null && !allowActions.Contains(action))
                         {
-                            throw new LingoException($"动作 '{action}' 不在 --allow-actions 白名单中。");
+                            throw new LingoException($"动作 '{action}' 不在 allowActions 白名单中。");
                         }
 
                         if (denyActions is not null && denyActions.Contains(action))
                         {
-                            throw new LingoException($"动作 '{action}' 被 --deny-actions 禁止。");
+                            throw new LingoException($"动作 '{action}' 被 denyActions 禁止。");
                         }
 
                         if (blockDangerousKeys && action is "key" or "keydown" or "keyup")
@@ -668,7 +722,10 @@ internal static partial class Program
                         chainError ??= error;
                         cancellationRequested |= !timedOut;
                     }
-                    catch (Exception ex) when (ex is CliUsageException or LingoException or OcrException or ElementDetectionException)
+                    catch (Exception ex) when (ex is CliUsageException or LingoException or OcrException or
+                                                   ElementDetectionException or IOException or UnauthorizedAccessException or
+                                                   ArgumentException or NotSupportedException or
+                                                   System.Security.SecurityException)
                     {
                         ok = false;
                         error = ex.Message;
@@ -730,14 +787,14 @@ internal static partial class Program
                 }
 
                 final["steps"] = stepResults;
-                WriteNode(final, args, null);
+                WriteJsonNode(final, compact, outputPath);
                 return allOk && chainError is null ? 0 : 1;
             }
-        }
-        finally
-        {
-            timeoutTimer?.Dispose();
-            Console.CancelKeyPress -= cancelHandler;
+            finally
+            {
+                timeoutTimer?.Dispose();
+                Console.CancelKeyPress -= cancelHandler;
+            }
         }
     }
 
@@ -806,6 +863,10 @@ internal static partial class Program
                 return await GuiStepElementsAsync(step, dryRun, token, context, requireFilter: false).ConfigureAwait(false);
             case "find-element":
                 return await GuiStepElementsAsync(step, dryRun, token, context, requireFilter: true).ConfigureAwait(false);
+            case "analyze":
+                return await GuiStepAnalyzeAsync(step, dryRun, token, context).ConfigureAwait(false);
+            case "info":
+                return GuiStepInfo(step);
             default:
                 throw new CliUsageException($"{step.Context}: 未知动作 '{action}'。");
         }
@@ -1603,20 +1664,10 @@ internal static partial class Program
         bool gone = step.GetBool("gone");
         string screenSelection = ResolveScreenSelection(step);
         ImageRegion? region = ParseRegionElement(step);
-        AppSettings settings = LoadSettings();
-        string? model = step.GetString("model");
-        if (!string.IsNullOrWhiteSpace(model))
-        {
-            settings.ElementModelPath = Path.GetFullPath(model.Trim().Trim('"'));
-        }
-
+        AppSettings settings = PrepareVisualSettings(step);
         settings.ElementCacheEnabled = false;
         settings.OcrCacheEnabled = false;
-        string? language = step.GetString("language", "languageTag");
-        if (string.IsNullOrWhiteSpace(language))
-        {
-            language = ResolveLanguage(null, settings);
-        }
+        string? language = ResolveLanguage(step.GetString("language", "languageTag"), settings);
 
         ElementDetectionOptions? elementOptions = hasElement ? BuildElementOptionsFromStep(step, settings) : null;
         if (dryRun)
@@ -1717,7 +1768,8 @@ internal static partial class Program
         string WindowCapture,
         ImageRegion? Region,
         string? SavePath,
-        bool Fullscreen);
+        bool Fullscreen,
+        string? ImagePath);
 
     private sealed record VisualFrame(LoadedImage Image, FrameSnapshot Frame, WindowMatchInfo? Window);
 
@@ -1746,13 +1798,69 @@ internal static partial class Program
         string? model = step.GetString("model");
         if (!string.IsNullOrWhiteSpace(model))
         {
-            settings.ElementModelPath = Path.GetFullPath(model.Trim().Trim('"'));
+            string modelPath = model.Trim().Trim('"');
+            try
+            {
+                settings.ElementModelPath = Path.GetFullPath(modelPath);
+            }
+            catch (Exception ex) when (ex is ArgumentException or NotSupportedException or
+                                           PathTooLongException or System.Security.SecurityException)
+            {
+                throw new CliUsageException($"{step.Context}: model 路径无效：{ex.Message}");
+            }
+        }
+
+        string? cacheDir = step.GetString("cacheDir", "cache-dir");
+        if (!string.IsNullOrWhiteSpace(cacheDir))
+        {
+            settings.ElementCacheDirectory = cacheDir.Trim().Trim('"');
         }
 
         if (step.GetBool("noCache"))
         {
             settings.ElementCacheEnabled = false;
             settings.OcrCacheEnabled = false;
+        }
+
+        string? backend = step.GetString("backend");
+        if (!string.IsNullOrWhiteSpace(backend))
+        {
+            backend = backend.Trim().ToLowerInvariant();
+            if (backend is not ("auto" or "cpu" or "directml"))
+            {
+                throw new CliUsageException($"{step.Context}: backend 只能是 auto、cpu 或 directml。");
+            }
+
+            settings.ElementDetectionBackend = backend;
+        }
+
+        int? inputSize = step.GetInt("inputSize", 320, 1280);
+        if (inputSize.HasValue)
+        {
+            if (inputSize.Value % 32 != 0)
+            {
+                throw new CliUsageException($"{step.Context}: inputSize 必须是 32 的倍数。");
+            }
+
+            settings.ElementInputSize = inputSize.Value;
+        }
+
+        double? confidence = step.GetDouble("confidence", 0.01, 0.99);
+        if (confidence.HasValue)
+        {
+            settings.ElementConfidenceThreshold = confidence.Value;
+        }
+
+        double? iou = step.GetDouble("iou", 0.05, 0.95);
+        if (iou.HasValue)
+        {
+            settings.ElementNmsIouThreshold = iou.Value;
+        }
+
+        int? maxDetections = step.GetInt("maxDetections", 1, 300);
+        if (maxDetections.HasValue)
+        {
+            settings.ElementMaxDetections = maxDetections.Value;
         }
 
         return settings;
@@ -1775,16 +1883,41 @@ internal static partial class Program
         (string? process, string? title, string? cls, long? hwnd) = GetWindowSelector(step);
         bool hasWindow = !string.IsNullOrWhiteSpace(process) || !string.IsNullOrWhiteSpace(title) ||
             !string.IsNullOrWhiteSpace(cls) || hwnd.HasValue;
+        string? imageRaw = step.GetString("image", "imagePath");
+        string? imagePath = null;
+        if (!string.IsNullOrWhiteSpace(imageRaw))
+        {
+            if (hasWindow)
+            {
+                throw new CliUsageException($"{step.Context}: image 不能与窗口选择器同时使用。");
+            }
+
+            if (fullscreen)
+            {
+                throw new CliUsageException($"{step.Context}: image 不能与 fullscreen 同时使用。");
+            }
+
+            try
+            {
+                imagePath = Path.GetFullPath(imageRaw.Trim().Trim('"'));
+            }
+            catch (Exception ex) when (ex is ArgumentException or NotSupportedException or
+                                           PathTooLongException or System.Security.SecurityException)
+            {
+                throw new CliUsageException($"{step.Context}: image 路径无效：{ex.Message}");
+            }
+        }
+
         string windowCapture = (step.GetString("windowCapture", "window-capture") ?? "screen").Trim().ToLowerInvariant();
         if (windowCapture is not ("screen" or "print"))
         {
             throw new CliUsageException($"{step.Context}: windowCapture 只能是 screen 或 print。");
         }
 
-        string screenSelection = hasWindow ? "primary" : ResolveScreenSelection(step);
+        string screenSelection = hasWindow || imagePath is not null ? "primary" : ResolveScreenSelection(step);
         string? savePath = GetStepSavePath(step);
         return new VisualOptions(
-            hasWindow, process, title, cls, hwnd, screenSelection, windowCapture, region, savePath, fullscreen);
+            hasWindow, process, title, cls, hwnd, screenSelection, windowCapture, region, savePath, fullscreen, imagePath);
     }
 
     private static JsonObject VisualPlanToNode(VisualOptions options)
@@ -1804,7 +1937,8 @@ internal static partial class Program
         return new JsonObject
         {
             ["evaluated"] = false,
-            ["screen"] = options.HasWindow ? null : options.ScreenSelection,
+            ["image"] = options.ImagePath,
+            ["screen"] = options.HasWindow || options.ImagePath is not null ? null : options.ScreenSelection,
             ["windowCapture"] = options.HasWindow ? options.WindowCapture : null,
             ["fullscreen"] = options.Fullscreen,
             ["region"] = regionNode,
@@ -1816,7 +1950,11 @@ internal static partial class Program
     {
         WindowMatchInfo? window = null;
         LoadedImage image;
-        if (options.HasWindow)
+        if (options.ImagePath is not null)
+        {
+            image = LoadImage(options.ImagePath, options.Region);
+        }
+        else if (options.HasWindow)
         {
             window = WaitForWindowInfo(step, 0, token);
             image = CaptureWindowScreenshot(window, options.Region, options.WindowCapture);
@@ -1944,6 +2082,11 @@ internal static partial class Program
     private static JsonObject GuiStepScreenshot(StepArgs step, bool dryRun, CancellationToken token)
     {
         VisualOptions options = ParseVisualOptions(step);
+        if (options.ImagePath is not null)
+        {
+            throw new CliUsageException($"{step.Context}: screenshot 不支持 image；请使用 ocr/elements/find-text/find-element/analyze。");
+        }
+
         if (dryRun)
         {
             JsonObject plan = VisualPlanToNode(options);
@@ -2204,6 +2347,184 @@ internal static partial class Program
         }
 
         return found;
+    }
+
+    private static async Task<JsonObject> GuiStepAnalyzeAsync(
+        StepArgs step, bool dryRun, CancellationToken token, GuiChainContext context)
+    {
+        VisualOptions options = ParseVisualOptions(step);
+        AppSettings settings = PrepareVisualSettings(step);
+        string? language = ResolveLanguage(step.GetString("language", "languageTag"), settings);
+        bool ocrFlag = step.GetBool("ocr");
+        bool elementsFlag = step.GetBool("elements");
+        bool noFusion = step.GetBool("noFusion") ||
+            (step.Has("fusion") && !step.GetBool("fusion", true));
+        if (!ocrFlag && !elementsFlag)
+        {
+            if (noFusion)
+            {
+                elementsFlag = true;
+            }
+            else
+            {
+                ocrFlag = true;
+                elementsFlag = true;
+            }
+        }
+
+        if (noFusion && ocrFlag)
+        {
+            throw new CliUsageException($"{step.Context}: fusion:false/noFusion 不能与 ocr:true 同时使用。");
+        }
+
+        ElementDetectionOptions elementOptions = BuildElementOptionsFromStep(step, settings);
+        if (dryRun)
+        {
+            JsonObject plan = VisualPlanToNode(options);
+            plan["language"] = language ?? "auto";
+            plan["wantOcr"] = ocrFlag;
+            plan["wantElements"] = elementsFlag;
+            plan["fusion"] = !noFusion;
+            return plan;
+        }
+
+        VisualFrame frame = CaptureVisualFrame(options, step, token);
+        string? savedPath = SaveVisualIfRequested(frame, options);
+        JsonObject result;
+        if (ocrFlag && elementsFlag)
+        {
+            ElementDetectionService service = context.GetElementService();
+            (ElementDetectionData elements, OcrResultData ocr) = await service.DetectWithOcrAsync(
+                "gui", frame.Frame, settings,
+                ct => OcrService.RecognizeAsync("gui", frame.Frame, language, settings, ct),
+                elementOptions, token).ConfigureAwait(false);
+            result = SerializeToJsonObject(ocr with { Elements = elements });
+        }
+        else if (elementsFlag)
+        {
+            ElementDetectionService service = context.GetElementService();
+            ElementDetectionData elements;
+            if (noFusion)
+            {
+                elements = await service.DetectAsync(
+                    "gui", frame.Frame, settings, null, elementOptions, token).ConfigureAwait(false);
+            }
+            else
+            {
+                (elements, _) = await service.DetectWithOcrAsync(
+                    "gui", frame.Frame, settings,
+                    ct => OcrService.RecognizeAsync("gui", frame.Frame, language, settings, ct),
+                    elementOptions, token).ConfigureAwait(false);
+            }
+
+            result = SerializeToJsonObject(elements);
+        }
+        else
+        {
+            OcrResultData ocr = await OcrService.RecognizeAsync("gui", frame.Frame, language, settings, token)
+                .ConfigureAwait(false);
+            result = SerializeToJsonObject(ocr);
+        }
+
+        result["evaluated"] = true;
+        if (frame.Window is not null)
+        {
+            result["window"] = WindowToNode(frame.Window);
+        }
+
+        if (savedPath is not null)
+        {
+            result["savedImagePath"] = savedPath;
+        }
+
+        return result;
+    }
+
+    private static JsonObject GuiStepInfo(StepArgs step)
+    {
+        AppSettings settings = PrepareVisualSettings(step);
+        string? modelPath = null;
+        string? modelError = null;
+        try
+        {
+            modelPath = ElementDetectionService.ResolveModelPath(settings.ElementModelPath);
+        }
+        catch (ElementDetectionException ex)
+        {
+            modelError = ex.Message;
+        }
+
+        string? cacheDirectory = null;
+        string? cacheError = null;
+        try
+        {
+            cacheDirectory = ElementDetectionService.ResolveElementCacheDirectory(settings);
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException or
+                                       System.Security.SecurityException)
+        {
+            cacheError = ex.Message;
+        }
+
+        string resolvedBackend = !settings.UseDirectML
+            ? "cpu"
+            : string.Equals(settings.ElementDetectionBackend, "cpu", StringComparison.OrdinalIgnoreCase)
+                ? "cpu"
+                : "directml";
+        IReadOnlyList<ScreenInfo> screens = ScreenCaptureService.GetScreens();
+        OcrRegionInfo virtualScreen = ScreenCaptureService.GetVirtualScreenBounds();
+        var info = new JsonObject
+        {
+            ["evaluated"] = true,
+            ["version"] = CliVersion(),
+            ["ocrLanguages"] = new JsonArray(OcrService.GetAvailableLanguages()
+                .Select(lang => (JsonNode?)JsonValue.Create(lang)).ToArray()),
+            ["ocrDefaultLanguage"] = string.IsNullOrWhiteSpace(settings.OcrDefaultLanguage)
+                ? "auto"
+                : settings.OcrDefaultLanguage,
+            ["useDirectML"] = settings.UseDirectML,
+            ["configuredBackend"] = resolvedBackend,
+            ["directMlAvailable"] = ElementDetectionService.IsDirectMlAvailable(),
+            ["modelAvailable"] = modelPath is not null,
+            ["modelPath"] = modelPath,
+            ["modelError"] = modelError,
+            ["modelSearchDirectory"] = Path.Combine(AppContext.BaseDirectory, "Models"),
+            ["dataDirectory"] = AppPaths.DataDirectory,
+            ["screens"] = new JsonArray(screens.Select(screen => (JsonNode?)new JsonObject
+            {
+                ["index"] = screen.Index,
+                ["deviceName"] = screen.DeviceName,
+                ["primary"] = screen.Primary,
+                ["x"] = screen.X,
+                ["y"] = screen.Y,
+                ["width"] = screen.Width,
+                ["height"] = screen.Height,
+            }).ToArray()),
+            ["virtualScreen"] = new JsonObject
+            {
+                ["x"] = virtualScreen.X,
+                ["y"] = virtualScreen.Y,
+                ["width"] = virtualScreen.Width,
+                ["height"] = virtualScreen.Height,
+            },
+            ["elementInputSize"] = settings.ElementInputSize,
+            ["elementConfidenceThreshold"] = settings.ElementConfidenceThreshold,
+            ["elementNmsIouThreshold"] = settings.ElementNmsIouThreshold,
+            ["elementMaxDetections"] = settings.ElementMaxDetections,
+            ["elementCacheEnabled"] = settings.ElementCacheEnabled,
+            ["elementCacheDirectory"] = cacheDirectory,
+            ["elementCacheDefaultDirectory"] = ElementDetectionService.DefaultElementCacheDirectory,
+            ["elementCacheMaxFiles"] = settings.ElementCacheMaxFiles,
+            ["ocrCacheEnabled"] = settings.OcrCacheEnabled,
+            ["ocrCacheMaxFiles"] = settings.OcrCacheMaxFiles,
+            ["ocrCacheDirectory"] = cacheDirectory is null ? null : OcrService.GetOcrCacheDirectory(settings),
+        };
+        if (cacheError is not null)
+        {
+            info["elementCacheError"] = cacheError;
+        }
+
+        return info;
     }
 
     private static int ParseIntText(string raw, string name)

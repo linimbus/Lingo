@@ -161,7 +161,7 @@ public static class ScreenCaptureService
             if (screenIndex < 0 || screenIndex >= screens.Length)
             {
                 throw new LingoException(
-                    $"显示器索引 {screenIndex} 超出范围（可用范围 0-{screens.Length - 1}）；请使用 --screen primary|all|<索引>。");
+                    $"显示器索引 {screenIndex} 超出范围（可用范围 0-{screens.Length - 1}）；screen 字段可用 primary、all 或显示器索引。");
             }
 
             Screen screen = screens[screenIndex];
@@ -222,7 +222,7 @@ public static class ScreenCaptureService
 
                 if (!success)
                 {
-                    throw new LingoException("PrintWindow 调用失败，请尝试 --window-capture screen。");
+                    throw new LingoException("PrintWindow 调用失败，请尝试将 windowCapture 设置为 screen。");
                 }
             }
 

@@ -1,6 +1,6 @@
 # lingo-cli tests
 
-Black-box CLI contract and capability tests live in `tests/run-tests.ps1`. The script invokes the real `lingo-cli.exe`, validates exit codes, JSON shape, coordinates and option behavior.
+Black-box CLI contract and capability tests live in `tests/run-tests.ps1`. The script invokes the real `lingo-cli.exe` with unified JSON action chains (file or stdin), validates exit codes, JSON shape, coordinates and action behavior.
 
 ## Run
 
@@ -33,14 +33,14 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tests\run-tests.ps1 -SkipScr
 
 ## Coverage
 
-- CLI contract: help/version output, removed legacy commands/options rejected, unknown options rejected, positional argument validation, numeric option ranges, region validation, output selection conflicts, screenshot option conflicts.
-- GUI action chain: JSON `--dry-run` execution, delay ranges, `stopOnError`, invalid JSON, unknown actions, action allow/deny lists, dangerous key blocking.
-- GUI visual actions: `screenshot`/`ocr`/`find-text`/`elements`/`find-element` dry-run plans and validation; live OCR and element detection through action chains (skipped with `-SkipScreenshot` or when OCR/model unavailable).
-- OCR: English fixture recognition, region cropping with absolute coordinates, `--output` file and `--compact`, disk cache hit.
-- Element detection: elements-only with `--no-fusion`, default combined OCR + elements output, region detection coordinates, backend metadata, element box validity.
-- Screenshot: region capture, `--screen all` metadata, `--fullscreen`, screenshot OCR, screenshot elements-only, default combined screenshot output.
+- Unified CLI contract: `--help`/`--version`, single JSON file path input, no-argument stdin input, invalid positional arguments and unknown options rejected, invalid/missing JSON and root field validation.
+- Action chain: JSON `dryRun` plans, delay ranges, `stopOnError`, unknown actions, `allowActions`/`denyActions`, dangerous key blocking, root defaults applied to steps.
+- Visual actions: `screenshot`/`ocr`/`find-text`/`elements`/`find-element` dry-run plans and validation; live OCR and element detection through action chains (skipped with `-SkipScreenshot` or when OCR/model unavailable).
+- OCR: English fixture recognition, region cropping with absolute coordinates, `output` file and `compact`, disk cache hit.
+- Element detection: `analyze` elements-only without fusion, default combined OCR + elements output, region detection coordinates, backend metadata, element box validity.
+- Screenshot: region capture, `screen: "all"` metadata, `fullscreen`, screenshot OCR, screenshot elements-only, default combined screenshot output.
 - Screenshot fixture comparisons: each saved screenshot under `tests/fixtures/screenshots/` is analyzed twice (OCR only, then OCR + elements) and the CLI JSON result is compared with the expectation in `tests/fixtures/expected/` (required OCR text fragments, minimum line/word counts, image bounds, element count range, required element labels/types, detection processing metadata).
-- Environment: `info` JSON fields.
+- Environment: `info` action JSON fields.
 
 The script also generates small temporary OCR/UI fixtures at runtime for the basic capability tests.
 

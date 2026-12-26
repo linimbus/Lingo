@@ -1,10 +1,14 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/linimbus/Lingo/docs/gui-chain.schema.json",
-  "title": "lingo-cli GUI Action Chain",
+  "title": "lingo-cli Unified Action Chain",
   "type": "object",
   "required": ["steps"],
   "properties": {
+    "dataDir": { "type": "string", "description": "Override application data directory (settings, models, default cache)." },
+    "dryRun": { "type": "boolean", "default": false, "description": "Validate and return step plans without executing capture/OCR/detection/input." },
+    "output": { "type": "string", "description": "Write final JSON result to this file instead of stdout." },
+    "compact": { "type": "boolean", "default": false, "description": "Emit compact JSON." },
     "stopOnError": {
       "type": "boolean",
       "default": true,
@@ -18,6 +22,32 @@
       "$ref": "#/$defs/delay",
       "description": "Alias of delayBetweenMs."
     },
+    "timeoutMs": { "type": "integer", "minimum": 1, "maximum": 3600000, "description": "Whole-chain timeout in milliseconds." },
+    "allowActions": {
+      "oneOf": [
+        { "type": "string" },
+        { "type": "array", "items": { "type": "string" } }
+      ],
+      "description": "Action allow-list (array or comma-separated string)."
+    },
+    "denyActions": {
+      "oneOf": [
+        { "type": "string" },
+        { "type": "array", "items": { "type": "string" } }
+      ],
+      "description": "Action deny-list (array or comma-separated string)."
+    },
+    "blockDangerousKeys": { "type": "boolean", "default": false },
+    "language": { "type": "string", "description": "Default OCR language for all steps." },
+    "languageTag": { "type": "string", "description": "Alias of language." },
+    "model": { "type": "string", "description": "Default element model path for all steps." },
+    "cacheDir": { "type": "string", "description": "Default element/OCR cache root directory." },
+    "noCache": { "type": "boolean", "default": false, "description": "Disable element and OCR caches for all steps." },
+    "backend": { "type": "string", "enum": ["auto", "cpu", "directml"] },
+    "inputSize": { "type": "integer", "minimum": 320, "maximum": 1280 },
+    "confidence": { "type": "number", "minimum": 0.01, "maximum": 0.99 },
+    "iou": { "type": "number", "minimum": 0.05, "maximum": 0.95 },
+    "maxDetections": { "type": "integer", "minimum": 1, "maximum": 300 },
     "steps": {
       "type": "array",
       "minItems": 1,
@@ -25,7 +55,7 @@
       "items": { "$ref": "#/$defs/step" }
     }
   },
-  "additionalProperties": true,
+  "additionalProperties": false,
   "$defs": {
     "delay": {
       "oneOf": [
@@ -121,7 +151,9 @@
             "ocr",
             "find-text",
             "elements",
-            "find-element"
+            "find-element",
+            "analyze",
+            "info"
           ]
         },
         "dryRun": { "type": "boolean" },
@@ -189,6 +221,10 @@
         "windowCapture": { "type": "string", "enum": ["screen", "print"] },
         "window-capture": { "type": "string", "enum": ["screen", "print"] },
         "fullscreen": { "type": "boolean" },
+        "image": { "type": "string" },
+        "imagePath": { "type": "string" },
+        "ocr": { "type": "boolean" },
+        "elements": { "type": "boolean" },
         "query": { "type": "string" },
         "matchMode": { "type": "string", "enum": ["contains", "exact", "regex"] },
         "match-mode": { "type": "string", "enum": ["contains", "exact", "regex"] },
@@ -197,12 +233,14 @@
         "fusion": { "type": "boolean" },
         "noFusion": { "type": "boolean" },
         "noCache": { "type": "boolean" },
+        "cacheDir": { "type": "string" },
         "label": { "type": "string" },
         "type": { "type": "string" },
         "elementType": { "type": "string" },
         "screen": { "oneOf": [{ "type": "string" }, { "type": "integer", "minimum": 0 }] },
         "region": { "$ref": "#/$defs/region" },
         "language": { "type": "string" },
+        "languageTag": { "type": "string" },
         "model": { "type": "string" },
         "backend": { "type": "string", "enum": ["auto", "cpu", "directml"] },
         "inputSize": { "type": "integer", "minimum": 320, "maximum": 1280 },

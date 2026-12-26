@@ -1,6 +1,6 @@
 namespace LingoControl.App;
 
-/// <summary>Resolves the writable data directory (portable mode via --data-dir is supported).</summary>
+/// <summary>Resolves the writable data directory (portable mode via JSON dataDir is supported).</summary>
 public static class AppPaths
 {
     private static string? _dataDirectory;

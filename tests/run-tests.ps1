@@ -33,13 +33,14 @@ function Quote-Arg([string]$Arg) {
 }
 
 function Invoke-Cli {
-    param([string[]]$Arguments)
+    param([string[]]$Arguments, [string]$StdinText = $null)
     $psi = New-Object System.Diagnostics.ProcessStartInfo
     $psi.FileName = $script:ExePath
     $psi.Arguments = (($Arguments | ForEach-Object { Quote-Arg $_ }) -join ' ')
     $psi.UseShellExecute = $false
     $psi.RedirectStandardOutput = $true
     $psi.RedirectStandardError = $true
+    $psi.RedirectStandardInput = $true
     $psi.CreateNoWindow = $true
     $psi.StandardOutputEncoding = New-Object System.Text.UTF8Encoding($false)
     $psi.StandardErrorEncoding = New-Object System.Text.UTF8Encoding($false)
@@ -47,6 +48,10 @@ function Invoke-Cli {
     $proc = [System.Diagnostics.Process]::Start($psi)
     $outTask = $proc.StandardOutput.ReadToEndAsync()
     $errTask = $proc.StandardError.ReadToEndAsync()
+    if ($null -ne $StdinText) {
+        $proc.StandardInput.Write($StdinText)
+    }
+    $proc.StandardInput.Close()
     if (-not $proc.WaitForExit(180000)) {
         try { $proc.Kill() } catch { }
         throw "CLI command timed out: $($Arguments -join ' ')"
@@ -74,6 +79,75 @@ function Get-CliJson {
     catch {
         throw "Invalid JSON output for [$($Arguments -join ' ')]: $($_.Exception.Message)"
     }
+}
+
+function Invoke-Chain {
+    param($Chain, [switch]$ViaStdin)
+    $jsonText = $Chain | ConvertTo-Json -Depth 30 -Compress
+    if ($ViaStdin) {
+        return Invoke-Cli -Arguments @() -StdinText $jsonText
+    }
+    $path = Join-Path $script:TempDir ("chain-" + [Guid]::NewGuid().ToString("N") + ".json")
+    [System.IO.File]::WriteAllText($path, $jsonText, [System.Text.Encoding]::UTF8)
+    return Invoke-Cli -Arguments @($path)
+}
+
+function Invoke-ChainText {
+    param([string]$JsonText, [switch]$ViaStdin)
+    if ($ViaStdin) {
+        return Invoke-Cli -Arguments @() -StdinText $JsonText
+    }
+    $path = Join-Path $script:TempDir ("chain-" + [Guid]::NewGuid().ToString("N") + ".json")
+    [System.IO.File]::WriteAllText($path, $JsonText, [System.Text.Encoding]::UTF8)
+    return Invoke-Cli -Arguments @($path)
+}
+
+function Get-ChainJson {
+    param($Chain, [switch]$ViaStdin)
+    $res = Invoke-Chain -Chain $Chain -ViaStdin:$ViaStdin
+    if ($res.ExitCode -ne 0) {
+        throw "Expected exit code 0 but got $($res.ExitCode). stderr=$($res.Stderr.Trim()) stdout=$($res.Stdout.Trim())"
+    }
+    if ([string]::IsNullOrWhiteSpace($res.Stdout)) {
+        throw "Expected JSON on stdout"
+    }
+    try {
+        return ($res.Stdout | ConvertFrom-Json)
+    }
+    catch {
+        throw "Invalid JSON output: $($_.Exception.Message)"
+    }
+}
+
+function Get-StepJson {
+    param($Json, [int]$Index = 0)
+    $steps = @($Json.steps)
+    if ($steps.Count -le $Index) {
+        throw "Missing step index $Index (steps=$($steps.Count))"
+    }
+    $step = $steps[$Index]
+    if (-not $step.ok) {
+        throw "Step $Index ($($step.action)) failed: $($step.error)"
+    }
+    return $step
+}
+
+function Get-ActionJson {
+    param($Chain, [int]$Index = 0)
+    $json = Get-ChainJson -Chain $Chain
+    return (Get-StepJson -Json $json -Index $Index)
+}
+
+function Assert-StepFails {
+    param($Step, [string]$Context)
+    $res = Invoke-Chain -Chain @{ steps = @($Step) }
+    Assert-ExitCode $res 1 $Context
+    $json = $res.Stdout | ConvertFrom-Json
+    Assert-Equal $json.ok $false "$Context ok"
+    Assert-Equal @($json.steps).Count 1 "$Context steps count"
+    Assert-Equal $json.steps[0].ok $false "$Context step ok"
+    Assert-True (-not [string]::IsNullOrWhiteSpace($json.steps[0].error)) "$Context error message"
+    return $json.steps[0]
 }
 
 function Assert-True {
@@ -389,9 +463,9 @@ try {
 
     $script:ExePath = Resolve-CliExe
     $script:ModelPath = Resolve-ModelPath
-    Write-Info "CLI executable: $script:ExePath"
+    Write-Info "CLI executable: $($script:ExePath)"
     if ($script:ModelPath) {
-        Write-Info "Icon model: $script:ModelPath"
+        Write-Info "Icon model: $($script:ModelPath)"
     }
     else {
         Write-Info "Icon model not found; element/screenshot-element positive tests will be skipped."
@@ -401,10 +475,10 @@ try {
     $ocrImage = $fixtures.OcrImage
     $elementsImage = $fixtures.ElementsImage
 
-    $infoResult = Invoke-Cli -Arguments @("info", "--compact")
-    Assert-ExitCode $infoResult 0 "info"
-    if ([string]::IsNullOrWhiteSpace($infoResult.Stdout)) { throw "info returned empty stdout" }
-    $script:InfoJson = $infoResult.Stdout | ConvertFrom-Json
+    $script:InfoJson = Get-ActionJson -Chain @{
+        compact = $true
+        steps = @(@{ action = "info" })
+    }
 
     $ocrLanguages = @($script:InfoJson.ocrLanguages)
     $script:OcrLanguages = $ocrLanguages
@@ -416,7 +490,7 @@ try {
         $script:OcrLanguage = [string]$ocrLanguages[0]
     }
     if ($script:OcrLanguage) {
-        Write-Info "OCR language for tests: $script:OcrLanguage"
+        Write-Info "OCR language for tests: $($script:OcrLanguage)"
     }
     else {
         Write-Info "No OCR language installed; OCR positive tests will be skipped."
@@ -426,14 +500,17 @@ try {
     # CLI contract and input validation
     # ---------------------------------------------------------------------
 
-    Run-Test "help_lists_canonical_commands" {
+    Run-Test "help_describes_unified_json_interface" {
         $res = Invoke-Cli -Arguments @("--help")
         Assert-ExitCode $res 0 "--help"
-        Assert-True ($res.Stdout -match "analyze") "--help missing analyze command"
-        Assert-True ($res.Stdout -match "screenshot") "--help missing screenshot command"
-        Assert-True ($res.Stdout -match "info") "--help missing info command"
-        Assert-True ($res.Stdout -notmatch "--screenshot-fullscreen") "--help still documents removed legacy options"
-        Assert-True ($res.Stdout -notmatch "--no-ocr") "--help still documents removed --no-ocr"
+        Assert-True ($res.Stdout -match "steps") "--help missing steps"
+        Assert-True ($res.Stdout -match "analyze") "--help missing analyze action"
+        Assert-True ($res.Stdout -match "screenshot") "--help missing screenshot action"
+        Assert-True ($res.Stdout -match "ocr") "--help missing ocr action"
+        Assert-True ($res.Stdout -match "elements") "--help missing elements action"
+        Assert-True ($res.Stdout -match "info") "--help missing info action"
+        Assert-True ($res.Stdout -notmatch "lingo-cli analyze") "--help still documents analyze subcommand"
+        Assert-True ($res.Stdout -notmatch "--window-process") "--help still documents old CLI options"
     }
 
     Run-Test "version_output" {
@@ -442,89 +519,115 @@ try {
         Assert-True ($res.Stdout.Trim() -match '^lingo-cli \d+\.\d+\.\d+') "Unexpected version output: $($res.Stdout.Trim())"
     }
 
-    Run-Test "unknown_and_removed_commands_rejected" {
-        foreach ($command in @("ocr", "elements", "recognize", "capture", "detect-elements")) {
-            $res = Invoke-Cli -Arguments @($command)
-            Assert-ExitCode $res 2 $command
-            Assert-True (-not [string]::IsNullOrWhiteSpace($res.Stderr)) "$command should print an error to stderr"
-        }
-    }
-
-    Run-Test "removed_legacy_options_rejected" {
+    Run-Test "single_json_input_only" {
         $cases = @(
-            @("screenshot", "--no-ocr"),
-            @("screenshot", "--screenshot-fullscreen"),
-            @("screenshot", "--screenshot-region", "0,0,10,10"),
-            @("screenshot", "--capture-region", "0,0,10,10"),
-            @("analyze", $ocrImage, "--screenshot"),
-            @("analyze", $ocrImage, "--fullscreen"),
-            @("analyze", $ocrImage, "-m", "model.onnx")
+            @("--json", "{}"),
+            @("--dry-run"),
+            @("--file", "actions.json"),
+            @("gui", "actions.json"),
+            @("analyze", $ocrImage),
+            @("screenshot", "--ocr"),
+            @("info", "--compact")
         )
         foreach ($case in $cases) {
             $res = Invoke-Cli -Arguments $case
             Assert-ExitCode $res 2 ($case -join " ")
+            Assert-True (-not [string]::IsNullOrWhiteSpace($res.Stderr)) "Expected stderr for $($case -join ' ')"
         }
     }
 
-    Run-Test "analyze_requires_single_image_positional" {
-        $missing = Invoke-Cli -Arguments @("analyze")
-        Assert-ExitCode $missing 2 "analyze without image"
-        $multiple = Invoke-Cli -Arguments @("analyze", $ocrImage, $elementsImage)
-        Assert-ExitCode $multiple 2 "analyze with two images"
-        $missingFile = Invoke-Cli -Arguments @("analyze", (Join-Path $script:TempDir "does-not-exist.png"), "--ocr")
-        Assert-ExitCode $missingFile 1 "analyze missing file"
+    Run-Test "json_file_and_stdin_input" {
+        $chain = @{
+            compact = $true
+            dryRun = $true
+            steps = @(@{ action = "cursor" })
+        }
+        $fileRes = Invoke-Chain -Chain $chain
+        Assert-ExitCode $fileRes 0 "json file input"
+        $fileJson = $fileRes.Stdout | ConvertFrom-Json
+        Assert-Equal $fileJson.ok $true "json file ok"
+        Assert-Equal $fileJson.dryRun $true "json file dryRun"
+
+        $stdinRes = Invoke-Chain -Chain $chain -ViaStdin
+        Assert-ExitCode $stdinRes 0 "stdin input"
+        $stdinJson = $stdinRes.Stdout | ConvertFrom-Json
+        Assert-Equal $stdinJson.ok $true "stdin ok"
+        Assert-Equal $stdinJson.dryRun $true "stdin dryRun"
     }
 
-    Run-Test "invalid_recognition_option_values_rejected" {
+    Run-Test "json_input_validation" {
+        $missingFile = Invoke-Cli -Arguments @((Join-Path $script:TempDir "missing-chain.json"))
+        Assert-ExitCode $missingFile 1 "missing JSON file"
+
+        $invalidPath = Join-Path $script:TempDir "chain-invalid.json"
+        [System.IO.File]::WriteAllText($invalidPath, "{ not valid json", [System.Text.Encoding]::UTF8)
+        $invalid = Invoke-Cli -Arguments @($invalidPath)
+        Assert-ExitCode $invalid 2 "invalid JSON"
+
+        $emptyStdin = Invoke-Cli -Arguments @() -StdinText ""
+        Assert-ExitCode $emptyStdin 2 "empty stdin"
+
+        $notObject = Invoke-ChainText -JsonText '[]'
+        Assert-ExitCode $notObject 2 "non-object root"
+
+        $missingSteps = Invoke-ChainText -JsonText '{"dryRun":true}'
+        Assert-ExitCode $missingSteps 2 "missing steps"
+
+        $emptySteps = Invoke-ChainText -JsonText '{"steps":[]}'
+        Assert-ExitCode $emptySteps 2 "empty steps"
+
+        $unknownRoot = Invoke-ChainText -JsonText '{"steps":[{"action":"cursor"}],"unknownRoot":1}'
+        Assert-ExitCode $unknownRoot 2 "unknown root field"
+
+        $oldOptionRoot = Invoke-ChainText -JsonText '{"steps":[{"action":"cursor"}],"no-cache":true}'
+        Assert-ExitCode $oldOptionRoot 2 "old option name in root"
+    }
+
+    Run-Test "invalid_action_option_values_rejected" {
         $cases = @(
-            @("analyze", $ocrImage, "--ocr", "--backend", "gpu"),
-            @("analyze", $ocrImage, "--ocr", "--confidence", "1.5"),
-            @("analyze", $ocrImage, "--ocr", "--confidence", "0.001"),
-            @("analyze", $ocrImage, "--ocr", "--iou", "0.99"),
-            @("analyze", $ocrImage, "--ocr", "--max-detections", "0"),
-            @("analyze", $ocrImage, "--ocr", "--max-detections", "301"),
-            @("analyze", $ocrImage, "--ocr", "--input-size", "650"),
-            @("analyze", $ocrImage, "--ocr", "--input-size", "100"),
-            @("analyze", $ocrImage, "--ocr", "--region", "1,2,3"),
-            @("analyze", $ocrImage, "--ocr", "--region", "-1,0,10,10"),
-            @("analyze", $ocrImage, "--ocr", "--region", "900,0,200,200"),
-            @("analyze", $ocrImage, "--ocr", "--unknown-option", "1")
+            @{ action = "analyze"; image = $ocrImage; ocr = $true; backend = "gpu" },
+            @{ action = "analyze"; image = $ocrImage; ocr = $true; confidence = 1.5 },
+            @{ action = "analyze"; image = $ocrImage; ocr = $true; confidence = 0.001 },
+            @{ action = "analyze"; image = $ocrImage; ocr = $true; iou = 0.99 },
+            @{ action = "analyze"; image = $ocrImage; ocr = $true; maxDetections = 0 },
+            @{ action = "analyze"; image = $ocrImage; ocr = $true; maxDetections = 301 },
+            @{ action = "analyze"; image = $ocrImage; ocr = $true; inputSize = 650 },
+            @{ action = "analyze"; image = $ocrImage; ocr = $true; inputSize = 100 },
+            @{ action = "analyze"; image = $ocrImage; ocr = $true; region = "1,2,3" },
+            @{ action = "analyze"; image = $ocrImage; ocr = $true; region = "-1,0,10,10" },
+            @{ action = "analyze"; image = $ocrImage; ocr = $true; region = "900,0,200,200" }
         )
         $i = 0
-        foreach ($case in $cases) {
-            $res = Invoke-Cli -Arguments $case
-            if ($res.ExitCode -ne 2) {
-                throw "Case #$i [$($case -join ' ')] expected exit 2 but got $($res.ExitCode). stderr=$($res.Stderr.Trim())"
-            }
+        foreach ($step in $cases) {
+            $failed = Assert-StepFails -Step $step -Context ("invalid option case #" + $i)
+            Assert-HasProperty $failed "error" ("invalid option case #" + $i)
             $i++
         }
     }
 
     Run-Test "output_selection_validation" {
-        $noFusionOnly = Invoke-Cli -Arguments @("analyze", $ocrImage, "--no-fusion")
-        Assert-ExitCode $noFusionOnly 2 "--no-fusion without --elements"
-        $noFusionWithOcr = Invoke-Cli -Arguments @("analyze", $ocrImage, "--ocr", "--elements", "--no-fusion")
-        Assert-ExitCode $noFusionWithOcr 2 "--no-fusion with --ocr"
+        $failed = Assert-StepFails -Step @{ action = "analyze"; image = $ocrImage; ocr = $true; elements = $true; fusion = $false } -Context "fusion false with ocr"
+        Assert-True ($failed.error -match "fusion|noFusion") "fusion false error message"
+        $failedNoFusion = Assert-StepFails -Step @{ action = "analyze"; image = $ocrImage; ocr = $true; noFusion = $true } -Context "noFusion with ocr"
+        Assert-True ($failedNoFusion.error -match "fusion|noFusion") "noFusion error message"
     }
 
     Run-Test "gui_chain_dry_run" {
-        $chainPath = Join-Path $script:TempDir "chain-dryrun.json"
-        $chainJson = @'
-{
-  "stopOnError": true,
-  "delayBetweenMs": { "min": 1, "max": 3 },
-  "steps": [
-    { "action": "cursor" },
-    { "action": "windows", "process": "LingoNoSuchProcess" },
-    { "action": "clipboard", "operation": "get" },
-    { "action": "click", "x": 5, "y": 5, "modifiers": ["Ctrl"], "delayBeforeMs": { "min": 1, "max": 5 } },
-    { "action": "wait-for", "process": "Weixin", "timeout": 100 },
-    { "action": "wait", "ms": 20 }
-  ]
-}
-'@
-        [System.IO.File]::WriteAllText($chainPath, $chainJson, [System.Text.Encoding]::UTF8)
-        $json = Get-CliJson @("gui", "--file", $chainPath, "--dry-run", "--compact")
+        $chain = @{
+            compact = $true
+            dryRun = $true
+            stopOnError = $true
+            delayBetweenMs = @{ min = 1; max = 3 }
+            steps = @(
+                @{ action = "cursor" },
+                @{ action = "windows"; process = "LingoNoSuchProcess" },
+                @{ action = "clipboard"; operation = "get" },
+                @{ action = "click"; x = 5; y = 5; modifiers = @("Ctrl"); delayBeforeMs = @{ min = 1; max = 5 } },
+                @{ action = "wait-for"; process = "Weixin"; timeout = 100 },
+                @{ action = "wait"; ms = 20 }
+            )
+        }
+        $json = Get-ChainJson -Chain $chain
         Assert-Equal $json.action "chain" "gui_chain_dry_run action"
         Assert-Equal $json.ok $true "gui_chain_dry_run ok"
         Assert-Equal $json.dryRun $true "gui_chain_dry_run dryRun"
@@ -539,43 +642,63 @@ try {
     }
 
     Run-Test "gui_chain_validation_and_safety" {
-        $oldStyle = Invoke-Cli -Arguments @("gui", "click", "--x", "10", "--y", "20")
-        Assert-ExitCode $oldStyle 2 "old gui action CLI parameters"
+        $unknownRes = Invoke-ChainText -JsonText '{"dryRun":true,"compact":true,"steps":[{"action":"no-such-action"},{"action":"cursor"}]}'
+        Assert-ExitCode $unknownRes 1 "unknown action"
+        $unknownJson = $unknownRes.Stdout | ConvertFrom-Json
+        Assert-Equal $unknownJson.ok $false "unknown action ok"
+        Assert-Equal $unknownJson.failed 1 "unknown action failed"
+        Assert-Equal $unknownJson.stoppedEarly $true "unknown action stoppedEarly"
+        Assert-True (-not [string]::IsNullOrWhiteSpace($unknownJson.steps[0].error)) "unknown action error message"
 
-        $invalidPath = Join-Path $script:TempDir "chain-invalid.json"
-        [System.IO.File]::WriteAllText($invalidPath, "{ not valid json", [System.Text.Encoding]::UTF8)
-        $invalid = Invoke-Cli -Arguments @("gui", "--file", $invalidPath)
-        Assert-ExitCode $invalid 2 "invalid GUI JSON"
-
-        $unknownPath = Join-Path $script:TempDir "chain-unknown.json"
-        [System.IO.File]::WriteAllText($unknownPath, '{"steps":[{"action":"no-such-action"},{"action":"cursor"}]}', [System.Text.Encoding]::UTF8)
-        $unknown = Invoke-Cli -Arguments @("gui", "--file", $unknownPath, "--dry-run", "--compact")
-        Assert-ExitCode $unknown 1 "unknown GUI action"
-        $unknownJson = $unknown.Stdout | ConvertFrom-Json
-        Assert-Equal $unknownJson.ok $false "unknown GUI action ok"
-        Assert-Equal $unknownJson.failed 1 "unknown GUI action failed"
-        Assert-Equal $unknownJson.stoppedEarly $true "unknown GUI action stoppedEarly"
-        Assert-True (-not [string]::IsNullOrWhiteSpace($unknownJson.steps[0].error)) "unknown GUI action error message"
-
-        $continuePath = Join-Path $script:TempDir "chain-continue.json"
-        [System.IO.File]::WriteAllText($continuePath, '{"stopOnError":false,"steps":[{"action":"no-such-action"},{"action":"cursor"}]}', [System.Text.Encoding]::UTF8)
-        $denied = Invoke-Cli -Arguments @("gui", "--file", $continuePath, "--deny-actions", "cursor", "--dry-run", "--compact")
-        Assert-ExitCode $denied 1 "deny actions"
-        $deniedJson = $denied.Stdout | ConvertFrom-Json
+        $deniedChain = @{
+            compact = $true
+            dryRun = $true
+            stopOnError = $false
+            denyActions = @("cursor")
+            steps = @(
+                @{ action = "no-such-action" },
+                @{ action = "cursor" }
+            )
+        }
+        $deniedRes = Invoke-Chain -Chain $deniedChain
+        Assert-ExitCode $deniedRes 1 "deny actions"
+        $deniedJson = $deniedRes.Stdout | ConvertFrom-Json
         Assert-Equal @($deniedJson.steps).Count 2 "deny actions continue after unknown action"
         Assert-Equal $deniedJson.failed 2 "deny actions failed count"
 
-        $dangerPath = Join-Path $script:TempDir "chain-danger.json"
-        [System.IO.File]::WriteAllText($dangerPath, '{"steps":[{"action":"key","keys":"Alt+F4"}]}', [System.Text.Encoding]::UTF8)
-        $danger = Invoke-Cli -Arguments @("gui", "--file", $dangerPath, "--dry-run", "--block-dangerous-keys", "--compact")
-        Assert-ExitCode $danger 1 "block dangerous keys"
-        $dangerJson = $danger.Stdout | ConvertFrom-Json
+        $allowChain = @{
+            compact = $true
+            dryRun = $true
+            stopOnError = $false
+            allowActions = @("cursor")
+            steps = @(
+                @{ action = "cursor" },
+                @{ action = "click"; x = 5; y = 5 }
+            )
+        }
+        $allowRes = Invoke-Chain -Chain $allowChain
+        Assert-ExitCode $allowRes 1 "allow actions"
+        $allowJson = $allowRes.Stdout | ConvertFrom-Json
+        Assert-Equal $allowJson.completed 1 "allow actions completed"
+        Assert-Equal $allowJson.failed 1 "allow actions failed"
+
+        $dangerChain = @{
+            compact = $true
+            dryRun = $true
+            blockDangerousKeys = $true
+            steps = @(@{ action = "key"; keys = "Alt+F4" })
+        }
+        $dangerRes = Invoke-Chain -Chain $dangerChain
+        Assert-ExitCode $dangerRes 1 "block dangerous keys"
+        $dangerJson = $dangerRes.Stdout | ConvertFrom-Json
         Assert-True ($dangerJson.steps[0].error -match "Alt\+F4") "dangerous key error message"
     }
 
     Run-Test "gui_visual_action_dry_run" {
         $shotPath = Join-Path $script:TempDir "visual-dryrun.png"
         $chain = @{
+            compact = $true
+            dryRun = $true
             steps = @(
                 @{ action = "screenshot"; savePath = $shotPath; region = @{ x = 0; y = 0; width = 100; height = 80 } },
                 @{ action = "ocr"; language = "en-US"; noCache = $true },
@@ -585,9 +708,7 @@ try {
                 @{ action = "screenshot"; process = "LingoNoSuchProcess"; fullscreen = $true }
             )
         }
-        $chainPath = Join-Path $script:TempDir "chain-visual-dryrun.json"
-        [System.IO.File]::WriteAllText($chainPath, ($chain | ConvertTo-Json -Depth 10 -Compress), [System.Text.Encoding]::UTF8)
-        $json = Get-CliJson @("gui", "--file", $chainPath, "--dry-run", "--compact")
+        $json = Get-ChainJson -Chain $chain
         Assert-Equal $json.ok $true "gui_visual_dryrun ok"
         Assert-Equal $json.stepCount 6 "gui_visual_dryrun stepCount"
         Assert-Equal $json.completed 6 "gui_visual_dryrun completed"
@@ -606,6 +727,8 @@ try {
 
     Run-Test "gui_visual_action_validation" {
         $chain = @{
+            compact = $true
+            dryRun = $true
             stopOnError = $false
             steps = @(
                 @{ action = "find-text" },
@@ -615,9 +738,7 @@ try {
                 @{ action = "ocr"; windowCapture = "bad" }
             )
         }
-        $chainPath = Join-Path $script:TempDir "chain-visual-invalid.json"
-        [System.IO.File]::WriteAllText($chainPath, ($chain | ConvertTo-Json -Depth 10 -Compress), [System.Text.Encoding]::UTF8)
-        $res = Invoke-Cli -Arguments @("gui", "--file", $chainPath, "--dry-run", "--compact")
+        $res = Invoke-Chain -Chain $chain
         Assert-ExitCode $res 1 "gui_visual_validation exit"
         $json = $res.Stdout | ConvertFrom-Json
         Assert-Equal $json.failed 5 "gui_visual_validation failed count"
@@ -626,9 +747,13 @@ try {
             Assert-True (-not [string]::IsNullOrWhiteSpace($step.error)) "gui_visual_validation error for $($step.action)"
         }
 
-        $denyPath = Join-Path $script:TempDir "chain-visual-deny.json"
-        [System.IO.File]::WriteAllText($denyPath, '{"steps":[{"action":"ocr"}]}', [System.Text.Encoding]::UTF8)
-        $denied = Invoke-Cli -Arguments @("gui", "--file", $denyPath, "--deny-actions", "ocr", "--dry-run", "--compact")
+        $denyChain = @{
+            compact = $true
+            dryRun = $true
+            denyActions = @("ocr")
+            steps = @(@{ action = "ocr" })
+        }
+        $denied = Invoke-Chain -Chain $denyChain
         Assert-ExitCode $denied 1 "gui_visual deny actions"
         $deniedJson = $denied.Stdout | ConvertFrom-Json
         Assert-True (-not [string]::IsNullOrWhiteSpace($deniedJson.steps[0].error)) "gui_visual deny action error"
@@ -639,15 +764,14 @@ try {
         if (-not $script:OcrLanguage) { Skip "no OCR language installed"; return }
         $region = @{ x = 0; y = 0; width = 200; height = 120 }
         $chain = @{
+            compact = $true
             steps = @(
                 @{ action = "screenshot"; region = $region },
                 @{ action = "ocr"; language = $script:OcrLanguage; region = $region; noCache = $true },
                 @{ action = "find-text"; query = "^.*$"; matchMode = "regex"; ignoreCase = $true; maxResults = 3; language = $script:OcrLanguage; region = $region; noCache = $true }
             )
         }
-        $chainPath = Join-Path $script:TempDir "chain-visual-ocr.json"
-        [System.IO.File]::WriteAllText($chainPath, ($chain | ConvertTo-Json -Depth 10 -Compress), [System.Text.Encoding]::UTF8)
-        $json = Get-CliJson @("gui", "--file", $chainPath, "--compact")
+        $json = Get-ChainJson -Chain $chain
         Assert-Equal $json.ok $true "gui_visual_ocr ok"
         Assert-Equal $json.completed 3 "gui_visual_ocr completed"
         $steps = @($json.steps)
@@ -668,14 +792,13 @@ try {
         if (-not $script:ModelPath) { Skip "icon_detect_v3.onnx not available"; return }
         $region = @{ x = 0; y = 0; width = 300; height = 200 }
         $chain = @{
+            compact = $true
             steps = @(
                 @{ action = "elements"; model = $script:ModelPath; backend = "cpu"; inputSize = 320; region = $region; noCache = $true },
                 @{ action = "find-element"; model = $script:ModelPath; backend = "cpu"; inputSize = 320; type = "icon"; region = $region; noCache = $true }
             )
         }
-        $chainPath = Join-Path $script:TempDir "chain-visual-elements.json"
-        [System.IO.File]::WriteAllText($chainPath, ($chain | ConvertTo-Json -Depth 10 -Compress), [System.Text.Encoding]::UTF8)
-        $json = Get-CliJson @("gui", "--file", $chainPath, "--compact")
+        $json = Get-ChainJson -Chain $chain
         Assert-Equal $json.ok $true "gui_visual_elements ok"
         Assert-Equal $json.completed 2 "gui_visual_elements completed"
         $steps = @($json.steps)
@@ -689,20 +812,17 @@ try {
     }
 
     Run-Test "screenshot_option_validation" {
-        $positional = Invoke-Cli -Arguments @("screenshot", $ocrImage)
-        Assert-ExitCode $positional 2 "screenshot with positional"
-        $badScreen = Invoke-Cli -Arguments @("screenshot", "--screen", "display-x")
-        Assert-ExitCode $badScreen 2 "screenshot invalid screen"
-        $badIndex = Invoke-Cli -Arguments @("screenshot", "--screen", "999")
-        Assert-ExitCode $badIndex 2 "screenshot out-of-range screen index"
-        $conflict = Invoke-Cli -Arguments @("screenshot", "--fullscreen", "--region", "0,0,10,10")
-        Assert-ExitCode $conflict 2 "screenshot --fullscreen with --region"
-        $badRegion = Invoke-Cli -Arguments @("screenshot", "--region", "0,0,0,10")
-        Assert-ExitCode $badRegion 2 "screenshot invalid region"
+        Assert-StepFails -Step @{ action = "screenshot"; screen = "display-x" } -Context "screenshot invalid screen" | Out-Null
+        Assert-StepFails -Step @{ action = "screenshot"; screen = 999 } -Context "screenshot out-of-range screen index" | Out-Null
+        Assert-StepFails -Step @{ action = "screenshot"; fullscreen = $true; region = "0,0,10,10" } -Context "screenshot fullscreen with region" | Out-Null
+        Assert-StepFails -Step @{ action = "screenshot"; region = "0,0,0,10" } -Context "screenshot invalid region" | Out-Null
     }
 
     Run-Test "info_reports_environment" {
-        $json = Get-CliJson @("info", "--compact")
+        $json = Get-ActionJson -Chain @{
+            compact = $true
+            steps = @(@{ action = "info" })
+        }
         Assert-HasProperty $json "version" "info"
         Assert-HasProperty $json "ocrLanguages" "info"
         Assert-HasProperty $json "screens" "info"
@@ -718,7 +838,10 @@ try {
 
     Run-Test "ocr_basic_image" {
         if (-not $script:OcrLanguage) { Skip "no OCR language installed"; return }
-        $json = Get-CliJson @("analyze", $ocrImage, "--ocr", "--language", $script:OcrLanguage, "--no-cache", "--compact")
+        $json = Get-ActionJson -Chain @{
+            compact = $true
+            steps = @(@{ action = "ocr"; image = $ocrImage; language = $script:OcrLanguage; noCache = $true })
+        }
         Assert-OcrShape $json 1000 420 "ocr_basic_image"
         Assert-True $json.hasText "OCR result should contain text"
         Assert-True ($json.text -match "LINGO") "OCR text should contain LINGO; actual: $($json.text)"
@@ -734,7 +857,10 @@ try {
 
     Run-Test "ocr_region_absolute_coordinates" {
         if (-not $script:OcrLanguage) { Skip "no OCR language installed"; return }
-        $json = Get-CliJson @("analyze", $ocrImage, "--ocr", "--language", $script:OcrLanguage, "--region", "40,40,900,300", "--no-cache", "--compact")
+        $json = Get-ActionJson -Chain @{
+            compact = $true
+            steps = @(@{ action = "ocr"; image = $ocrImage; language = $script:OcrLanguage; region = "40,40,900,300"; noCache = $true })
+        }
         Assert-OcrShape $json 1000 420 "ocr_region"
         Assert-Equal $json.region.x 40 "ocr_region region.x"
         Assert-Equal $json.region.y 40 "ocr_region region.y"
@@ -751,22 +877,32 @@ try {
     Run-Test "ocr_output_file_and_compact" {
         if (-not $script:OcrLanguage) { Skip "no OCR language installed"; return }
         $outputPath = Join-Path $script:TempDir "ocr-output.json"
-        $res = Invoke-Cli -Arguments @("analyze", $ocrImage, "--ocr", "--language", $script:OcrLanguage, "--no-cache", "--compact", "--output", $outputPath)
-        Assert-ExitCode $res 0 "ocr --output"
-        Assert-True ([string]::IsNullOrWhiteSpace($res.Stdout)) "ocr --output should not write JSON to stdout"
-        Assert-True (Test-Path $outputPath) "ocr --output file was not created"
+        $res = Invoke-Chain -Chain @{
+            compact = $true
+            output = $outputPath
+            steps = @(@{ action = "ocr"; image = $ocrImage; language = $script:OcrLanguage; noCache = $true })
+        }
+        Assert-ExitCode $res 0 "ocr output"
+        Assert-True ([string]::IsNullOrWhiteSpace($res.Stdout)) "ocr output should not write JSON to stdout"
+        Assert-True (Test-Path $outputPath) "ocr output file was not created"
         $raw = [System.IO.File]::ReadAllText($outputPath, [System.Text.Encoding]::UTF8)
-        Assert-True (-not [string]::IsNullOrWhiteSpace($raw)) "ocr --output file is empty"
+        Assert-True (-not [string]::IsNullOrWhiteSpace($raw)) "ocr output file is empty"
         $json = $raw | ConvertFrom-Json
-        Assert-OcrShape $json 1000 420 "ocr_output_file"
-        Assert-True ($json.text -match "LINGO") "ocr output file text should contain LINGO"
+        $step = Get-StepJson -Json $json
+        Assert-OcrShape $step 1000 420 "ocr_output_file"
+        Assert-True ($step.text -match "LINGO") "ocr output file text should contain LINGO"
     }
 
     Run-Test "ocr_disk_cache_hit" {
         if (-not $script:OcrLanguage) { Skip "no OCR language installed"; return }
         $cacheDir = Join-Path $script:TempDir "ocr-cache"
-        $first = Get-CliJson @("analyze", $ocrImage, "--ocr", "--language", $script:OcrLanguage, "--cache-dir", $cacheDir, "--compact")
-        $second = Get-CliJson @("analyze", $ocrImage, "--ocr", "--language", $script:OcrLanguage, "--cache-dir", $cacheDir, "--compact")
+        $chain = @{
+            compact = $true
+            cacheDir = $cacheDir
+            steps = @(@{ action = "ocr"; image = $ocrImage; language = $script:OcrLanguage })
+        }
+        $first = Get-ActionJson -Chain $chain
+        $second = Get-ActionJson -Chain $chain
         Assert-Equal $first.cacheHit $false "first OCR run should miss cache"
         Assert-Equal $second.cacheHit $true "second OCR run should hit cache"
         Assert-Equal $second.text $first.text "cached OCR text should match"
@@ -778,7 +914,10 @@ try {
 
     Run-Test "elements_only_no_fusion" {
         if (-not $script:ModelPath) { Skip "icon_detect_v3.onnx not available"; return }
-        $json = Get-CliJson @("analyze", $elementsImage, "--elements", "--no-fusion", "--model", $script:ModelPath, "--backend", "cpu", "--input-size", "320", "--no-cache", "--compact")
+        $json = Get-ActionJson -Chain @{
+            compact = $true
+            steps = @(@{ action = "analyze"; image = $elementsImage; elements = $true; fusion = $false; model = $script:ModelPath; backend = "cpu"; inputSize = 320; noCache = $true })
+        }
         Assert-HasProperty $json "elements" "elements_only"
         Assert-HasProperty $json "processing" "elements_only"
         Assert-NoProperty $json "text" "elements_only"
@@ -795,7 +934,10 @@ try {
     Run-Test "analyze_default_returns_ocr_and_elements" {
         if (-not $script:ModelPath) { Skip "icon_detect_v3.onnx not available"; return }
         if (-not $script:OcrLanguage) { Skip "no OCR language installed"; return }
-        $json = Get-CliJson @("analyze", $ocrImage, "--language", $script:OcrLanguage, "--model", $script:ModelPath, "--backend", "cpu", "--input-size", "320", "--no-cache", "--compact")
+        $json = Get-ActionJson -Chain @{
+            compact = $true
+            steps = @(@{ action = "analyze"; image = $ocrImage; language = $script:OcrLanguage; model = $script:ModelPath; backend = "cpu"; inputSize = 320; noCache = $true })
+        }
         Assert-OcrShape $json 1000 420 "analyze_default"
         Assert-HasProperty $json "elements" "analyze_default"
         Assert-HasProperty $json.elements "elements" "analyze_default elements object"
@@ -808,7 +950,10 @@ try {
 
     Run-Test "analyze_elements_region" {
         if (-not $script:ModelPath) { Skip "icon_detect_v3.onnx not available"; return }
-        $json = Get-CliJson @("analyze", $elementsImage, "--elements", "--no-fusion", "--region", "20,20,400,260", "--model", $script:ModelPath, "--backend", "cpu", "--input-size", "320", "--no-cache", "--compact")
+        $json = Get-ActionJson -Chain @{
+            compact = $true
+            steps = @(@{ action = "analyze"; image = $elementsImage; elements = $true; fusion = $false; region = "20,20,400,260"; model = $script:ModelPath; backend = "cpu"; inputSize = 320; noCache = $true })
+        }
         Assert-HasProperty $json "elements" "elements_region"
         Assert-Equal $json.region.x 20 "elements_region region.x"
         Assert-Equal $json.region.y 20 "elements_region region.y"
@@ -823,6 +968,32 @@ try {
         }
     }
 
+    Run-Test "root_defaults_apply_to_steps" {
+        if (-not $script:ModelPath) { Skip "icon_detect_v3.onnx not available"; return }
+        if (-not $script:OcrLanguage) { Skip "no OCR language installed"; return }
+        $chain = @{
+            compact = $true
+            language = $script:OcrLanguage
+            model = $script:ModelPath
+            backend = "cpu"
+            inputSize = 320
+            noCache = $true
+            steps = @(
+                @{ action = "info" },
+                @{ action = "analyze"; image = $elementsImage; elements = $true; fusion = $false }
+            )
+        }
+        $json = Get-ChainJson -Chain $chain
+        Assert-Equal $json.completed 2 "root defaults completed"
+        $steps = @($json.steps)
+        Assert-Equal $steps[0].modelAvailable $true "root defaults info modelAvailable"
+        Assert-Equal $steps[0].configuredBackend "cpu" "root defaults info backend"
+        Assert-HasProperty $steps[1] "elements" "root defaults analyze elements"
+        Assert-Equal $steps[1].processing.backend "cpu" "root defaults analyze backend"
+        Assert-Equal $steps[1].processing.inputWidth 320 "root defaults analyze inputWidth"
+        Assert-Equal $steps[1].cacheHit $false "root defaults analyze cacheHit"
+    }
+
     # ---------------------------------------------------------------------
     # Screenshot capability
     # ---------------------------------------------------------------------
@@ -830,7 +1001,10 @@ try {
     Run-Test "screenshot_region_ocr" {
         if ($SkipScreenshot) { Skip "screenshot tests skipped"; return }
         if (-not $script:OcrLanguage) { Skip "no OCR language installed"; return }
-        $json = Get-CliJson @("screenshot", "--ocr", "--region", "0,0,320,240", "--language", $script:OcrLanguage, "--no-cache", "--compact")
+        $json = Get-ActionJson -Chain @{
+            compact = $true
+            steps = @(@{ action = "analyze"; ocr = $true; region = @{ x = 0; y = 0; width = 320; height = 240 }; language = $script:OcrLanguage; noCache = $true })
+        }
         Assert-ScreenshotShape $json "primary" 320 240 "screenshot_region_ocr"
         Assert-OcrShape $json $json.screenshot.width $json.screenshot.height "screenshot_region_ocr"
         Assert-Equal $json.region.x 0 "screenshot_region_ocr region.x"
@@ -843,7 +1017,10 @@ try {
     Run-Test "screenshot_all_screens_metadata" {
         if ($SkipScreenshot) { Skip "screenshot tests skipped"; return }
         if (-not $script:OcrLanguage) { Skip "no OCR language installed"; return }
-        $json = Get-CliJson @("screenshot", "--ocr", "--screen", "all", "--region", "0,0,160,120", "--language", $script:OcrLanguage, "--no-cache", "--compact")
+        $json = Get-ActionJson -Chain @{
+            compact = $true
+            steps = @(@{ action = "analyze"; screen = "all"; region = @{ x = 0; y = 0; width = 160; height = 120 }; ocr = $true; language = $script:OcrLanguage; noCache = $true })
+        }
         Assert-ScreenshotShape $json "all" 160 120 "screenshot_all"
         Assert-Equal $json.screenshot.screenIndex -1 "screenshot_all screenIndex"
         Assert-Equal $json.screenshot.deviceName "all" "screenshot_all deviceName"
@@ -853,7 +1030,10 @@ try {
     Run-Test "screenshot_fullscreen_ocr" {
         if ($SkipScreenshot) { Skip "screenshot tests skipped"; return }
         if (-not $script:OcrLanguage) { Skip "no OCR language installed"; return }
-        $json = Get-CliJson @("screenshot", "--ocr", "--fullscreen", "--language", $script:OcrLanguage, "--no-cache", "--compact")
+        $json = Get-ActionJson -Chain @{
+            compact = $true
+            steps = @(@{ action = "analyze"; fullscreen = $true; ocr = $true; language = $script:OcrLanguage; noCache = $true })
+        }
         Assert-ScreenshotShape $json "primary" 1 1 "screenshot_fullscreen"
         Assert-Equal $json.region.x 0 "screenshot_fullscreen region.x"
         Assert-Equal $json.region.y 0 "screenshot_fullscreen region.y"
@@ -865,7 +1045,10 @@ try {
     Run-Test "screenshot_elements_only" {
         if ($SkipScreenshot) { Skip "screenshot tests skipped"; return }
         if (-not $script:ModelPath) { Skip "icon_detect_v3.onnx not available"; return }
-        $json = Get-CliJson @("screenshot", "--elements", "--no-fusion", "--region", "0,0,320,240", "--model", $script:ModelPath, "--backend", "cpu", "--input-size", "320", "--no-cache", "--compact")
+        $json = Get-ActionJson -Chain @{
+            compact = $true
+            steps = @(@{ action = "analyze"; elements = $true; fusion = $false; region = @{ x = 0; y = 0; width = 320; height = 240 }; model = $script:ModelPath; backend = "cpu"; inputSize = 320; noCache = $true })
+        }
         Assert-ScreenshotShape $json "primary" 320 240 "screenshot_elements"
         Assert-HasProperty $json "elements" "screenshot_elements"
         Assert-NoProperty $json "text" "screenshot_elements"
@@ -878,7 +1061,10 @@ try {
         if ($SkipScreenshot) { Skip "screenshot tests skipped"; return }
         if (-not $script:ModelPath) { Skip "icon_detect_v3.onnx not available"; return }
         if (-not $script:OcrLanguage) { Skip "no OCR language installed"; return }
-        $json = Get-CliJson @("screenshot", "--region", "0,0,160,120", "--language", $script:OcrLanguage, "--model", $script:ModelPath, "--backend", "cpu", "--input-size", "320", "--no-cache", "--compact")
+        $json = Get-ActionJson -Chain @{
+            compact = $true
+            steps = @(@{ action = "analyze"; region = @{ x = 0; y = 0; width = 160; height = 120 }; language = $script:OcrLanguage; model = $script:ModelPath; backend = "cpu"; inputSize = 320; noCache = $true })
+        }
         Assert-ScreenshotShape $json "primary" 160 120 "screenshot_default"
         Assert-OcrShape $json $json.screenshot.width $json.screenshot.height "screenshot_default"
         Assert-HasProperty $json "elements" "screenshot_default"
@@ -908,11 +1094,11 @@ try {
                 Skip "OCR language not installed: $caseLanguage"; return
             }
 
-            $cliArgs = @("analyze", $caseImage, "--ocr", "--no-cache", "--compact")
+            $step = @{ action = "ocr"; image = $caseImage; noCache = $true }
             if (-not [string]::IsNullOrWhiteSpace($caseLanguage) -and $caseLanguage -ine "auto") {
-                $cliArgs += @("--language", $caseLanguage)
+                $step["language"] = $caseLanguage
             }
-            $json = Get-CliJson $cliArgs
+            $json = Get-ActionJson -Chain @{ compact = $true; steps = @($step) }
             Assert-OcrShape $json ([int]$case.width) ([int]$case.height) ("fixture_" + $caseName)
             Assert-True $json.hasText "fixture $caseName should contain OCR text"
             Assert-True (@($json.lines).Count -ge [int]$case.ocr.minLines) "fixture $caseName lineCount below expected minimum $($case.ocr.minLines)"
@@ -933,16 +1119,20 @@ try {
                 Skip "OCR language not installed: $caseLanguage"; return
             }
 
-            $cliArgs = @(
-                "analyze", $caseImage, "--ocr", "--elements",
-                "--model", $script:ModelPath, "--backend", "cpu",
-                "--input-size", ([string][int]$case.inputSize),
-                "--no-cache", "--compact"
-            )
-            if (-not [string]::IsNullOrWhiteSpace($caseLanguage) -and $caseLanguage -ine "auto") {
-                $cliArgs += @("--language", $caseLanguage)
+            $step = @{
+                action = "analyze"
+                image = $caseImage
+                ocr = $true
+                elements = $true
+                model = $script:ModelPath
+                backend = "cpu"
+                inputSize = [int]$case.inputSize
+                noCache = $true
             }
-            $json = Get-CliJson $cliArgs
+            if (-not [string]::IsNullOrWhiteSpace($caseLanguage) -and $caseLanguage -ine "auto") {
+                $step["language"] = $caseLanguage
+            }
+            $json = Get-ActionJson -Chain @{ compact = $true; steps = @($step) }
             Assert-OcrShape $json ([int]$case.width) ([int]$case.height) ("fixture_" + $caseName + "_combined")
             Assert-True $json.hasText "fixture $caseName combined result should contain OCR text"
             Assert-True (@($json.lines).Count -ge [int]$case.ocr.minLines) "fixture $caseName lineCount below expected minimum $($case.ocr.minLines)"

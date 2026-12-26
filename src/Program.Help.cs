@@ -6,113 +6,88 @@ internal static partial class Program
     {
         Console.WriteLine(
             """
-            lingo-cli — 本地图片与实时截屏 OCR / UI 元素识别命令行工具
-
             用法:
-              lingo-cli [--data-dir <目录>] <命令> [选项]
+              lingo-cli [actions.json]         读取单个 JSON 文件并执行动作链
+              Get-Content actions.json -Raw | lingo-cli
+                                              无参数时从标准输入读取 JSON
+              lingo-cli --help | --version
 
-            命令:
-              analyze <图片>   OCR + 元素识别（默认输出全部内容，用 --ocr / --elements 选择）
-              screenshot       直接截屏识别（默认输出全部内容，用 --ocr / --elements 选择）
-              gui             JSON 动作链 GUI 控制：窗口/鼠标/键盘/剪贴板/等待条件
-              info             查看 OCR 语言、模型、DirectML、显示器与缓存状态
+            说明:
+              所有操作统一通过一个 JSON 动作链完成。
+              JSON 顶层必须是对象，必须包含非空 steps 数组（最多 1000 步）。
+              所有参数（dryRun、output、compact、stopOnError、延迟、超时、模型、语言、
+              缓存、OCR/元素检测与截图目标等）均通过 JSON 字段传递。
 
-            输出选择:
-              --ocr                 只输出 OCR 结果（analyze / screenshot；省略时与 --elements 一起默认全选）
-              --elements            只输出元素结果（analyze / screenshot）
-              --no-fusion           元素结果不融合 OCR 标签（需与 --elements 单独使用，更快）
+            顶层配置:
+              dataDir               数据目录（settings.json、Models、默认缓存）
+              dryRun                true 时只校验并返回各步骤计划，不执行截图/OCR/元素检测/输入
+              output                将最终 JSON 结果写入文件（UTF-8）；省略则输出到标准输出
+              compact               true 输出紧凑 JSON
+              stopOnError           默认 true；false 时某步失败后继续后续步骤
+              delayBetweenMs        步骤间默认延迟：毫秒整数或 {"min":整数,"max":整数}
+              defaultDelayMs        delayBetweenMs 的别名
+              timeoutMs             整条动作链超时（1-3600000 毫秒）
+              allowActions          动作白名单（字符串数组或逗号分隔字符串）
+              denyActions           动作黑名单（字符串数组或逗号分隔字符串）
+              blockDangerousKeys    禁止 Win 键、Alt+F4 等危险组合键
+              language / languageTag 默认 OCR 语言
+              model                 默认元素检测模型路径
+              cacheDir              元素与 OCR 缓存共用根目录
+              noCache               禁用元素与 OCR 缓存
+              backend               默认元素检测后端：auto / cpu / directml
+              inputSize             默认元素检测输入尺寸（320-1280，32 的倍数）
+              confidence            默认元素置信度阈值（0.01-0.99）
+              iou                   默认 NMS IoU 阈值（0.05-0.95）
+              maxDetections         默认最大元素数量（1-300）
 
-            识别选项:
-              -l, --language <标签>  OCR 语言，如 zh-Hans-CN、en-US；省略使用设置或系统语言
-              --region x,y,w,h       只处理指定区域（图片或截屏；返回坐标仍为原图/截屏绝对坐标）
-              --model <路径>         指定 icon_detect_v3.onnx 路径
-              --backend <模式>       auto | cpu | directml（默认遵循 settings.json）
-              --confidence <值>      元素置信度阈值 0.01-0.99
-              --iou <值>             NMS IoU 阈值 0.05-0.95
-              --max-detections <n>   最大元素数量 1-300
-              --input-size <px>      元素检测输入尺寸 320-1280（32 的倍数，推荐 960）
+            steps[] 每步:
+              action（必填），可选 delayBeforeMs / delayAfterMs / delayMs、dryRun、
+              expectProcess / expectTitle / expectClass / expectHwnd（执行前校验前台窗口）
 
-            截屏选项（screenshot）:
-              --screen <目标>        primary | all | <索引>（默认 primary；索引见 info 的 screens[]）
-              --fullscreen           截取所选屏幕目标的全屏（与 --region 互斥）
-              --save-image <文件>    将本次捕获的截图保存为 PNG
-              --window-process <名> / --window-title <标题> / --window-class <类> / --window-hwnd <句柄>
-                                     捕获指定窗口区域（返回坐标相对该窗口截图）
-              --window-capture <方式> 窗口截图方式：screen（默认，屏幕区域复制）或 print（PrintWindow，可捕获被遮挡窗口）
-              说明: 都不指定时默认主显示器全屏；--screen all 表示全部显示器虚拟桌面。
+            支持 action:
+              windows / focus / launch / close / minimize / maximize / restore /
+              window-move / window-resize / cursor / move / hover / click / dblclick /
+              rightclick / mousedown / mouseup / drag / scroll / type / key / keydown /
+              keyup / clipboard / paste / wait / wait-for /
+              screenshot / ocr / find-text / elements / find-element / analyze / info
 
-            GUI 动作链（全部控制参数改为 JSON 输入一次执行）:
-              lingo-cli gui --file <actions.json> [--dry-run] [--compact] [-o <结果.json>]
-              lingo-cli gui --json '<JSON>' [--dry-run] ...
-              lingo-cli gui --stdin [--dry-run] ...               # 从标准输入读取 JSON
-              输入选项（三选一）: --file/-f <文件> | --json <JSON 字符串> | --stdin
-                也可以使用单个位置参数作为 JSON 文件路径。
-              顶层 JSON:
-                { "stopOnError": true, "delayBetweenMs": {"min":100,"max":300}, "steps": [ {...} ] }
-              steps[] 每步: action（必填），可选 delayBeforeMs / delayAfterMs（数值或 {min,max} 随机范围）、
-                dryRun、expectProcess/expectTitle/expectClass/expectHwnd（执行前校验前台窗口）
-              支持 action:
-                windows / focus / launch / close / minimize / maximize / restore /
-                window-move / window-resize / cursor / move / hover / click / dblclick /
-                rightclick / mousedown / mouseup / drag / scroll / type / key / keydown /
-                keyup / clipboard / paste / wait / wait-for / screenshot / ocr /
-                find-text / elements / find-element
-              常用字段:
-                窗口: process/title/class/hwnd/timeout/poll/all
-                点击: x/y/button/count/modifiers/holdMs；拖拽: from/to 或 x1/y1/x2/y2/durationMs；
-                滚动: delta/horizontal/x/y；输入: text/textFile/base64/intervalMs；
-                剪贴板: operation/clear/setText/setFile/setFiles；粘贴: text/textFile/base64/files；
-                等待条件: text/elementLabel/gone/timeout/poll/screen/region/language/model/backend/inputSize
-                视觉识别: screenshot（screen/region/窗口选择器/fullscreen/windowCapture/savePath）；
-                  ocr（language/region/窗口选择器/savePath/noCache）；
-                  find-text（query/matchMode/ignoreCase/maxResults/language/region/窗口选择器）；
-                  elements（fusion/noFusion/region/窗口选择器/model/backend/inputSize/confidence/iou/maxDetections）；
-                  find-element（label/text/type 至少一个，其余同 elements）。
-              --dry-run 只解析并返回各步骤计划，不执行实际点击/输入/等待；输出包含每一步结果与耗时。
-              安全与超时选项:
-                --allow-actions <a,b,...>  仅允许执行列出的动作（白名单，逗号分隔）
-                --deny-actions <a,b,...>   禁止执行列出的动作（黑名单，逗号分隔）
-                --block-dangerous-keys     禁止 Win 键、Alt+F4 等危险组合键
-                --timeout-ms <ms>          整条动作链超时（1-3600000 毫秒）；Ctrl+C 可取消。
-              坐标会在执行前校验是否位于虚拟屏幕范围内；动作链 JSON Schema 见 docs/gui-chain.schema.json。
+            常用字段:
+              窗口: process/title/class/hwnd/timeout/poll/all
+              点击: x/y/button/count/modifiers/holdMs；拖拽: from/to 或 x1/y1/x2/y2/durationMs
+              滚动: delta/horizontal/x/y；输入: text/textFile/base64/intervalMs
+              剪贴板: operation/clear/setText/setFile/setFiles；粘贴: text/textFile/base64/files
+              等待条件: text/elementLabel/gone/timeout/poll/screen/region/language/model/backend/inputSize
+              截图: screen/region/fullscreen/window 选择器/windowCapture(screen|print)/savePath
+              OCR: language/region/window 选择器/savePath/noCache
+              查找文字: query/matchMode(contains|exact|regex)/ignoreCase/maxResults
+              元素检测: fusion/noFusion/region/window 选择器/model/backend/inputSize/confidence/iou/maxDetections
+              查找元素: label/text/type 至少一个，其余同元素检测
+              综合识别: analyze 支持 image（本地图片）或 screen/region/window 选择器；
+                ocr/elements/fusion 控制输出（默认 OCR + 元素融合），其余参数同 OCR/元素检测
+              环境信息: info 返回 version、ocrLanguages、screens、virtualScreen、模型与缓存状态
 
-            缓存与输出:
-              --cache-dir <目录>     元素与 OCR 缓存共用根目录（覆盖 settings.json）
-              --no-cache             本次运行同时禁用元素与 OCR 磁盘缓存
-              -o, --output <文件>    将 JSON 结果写入文件（UTF-8），默认输出到标准输出
-              --compact              输出紧凑 JSON（默认缩进格式）
-              --data-dir <目录>      指定数据目录（settings.json、Models、日志与默认缓存）
-              -h, --help             显示帮助
-              -V, --version          显示版本
-
-            示例:
-              lingo-cli info
-              lingo-cli analyze screenshot.png
-              lingo-cli analyze screenshot.png --ocr
-              lingo-cli analyze screenshot.png --elements --no-fusion
-              lingo-cli analyze screenshot.png --ocr --elements -o result.json
-              lingo-cli screenshot
-              lingo-cli screenshot --ocr --language zh-Hans-CN
-              lingo-cli screenshot --elements --no-fusion
-              lingo-cli screenshot --fullscreen --screen primary
-              lingo-cli screenshot --region 0,0,1280,720 --screen primary
-              lingo-cli screenshot --screen all --fullscreen --backend cpu
-              lingo-cli screenshot --window-process Weixin --ocr --save-image wechat.png
-              lingo-cli gui --file actions.json
-              lingo-cli gui --file actions.json --dry-run --compact
-              lingo-cli gui --json '{"steps":[{"action":"cursor"}]}'
-              Get-Content actions.json -Raw | lingo-cli gui --stdin
+            坐标说明:
+              视觉类动作（screenshot/ocr/find-text/elements/find-element/analyze）
+              指定窗口选择器时截取该窗口，否则截取 screen（默认 primary）及可选 region；
+              指定 image 时分析本地图片。返回的 OCR/元素坐标包含 originX/originY 以及
+              screenX/screenY/screenCenterX/screenCenterY，可直接用作 click/move 的屏幕坐标。
+              坐标动作执行前会校验是否位于虚拟屏幕范围内；动作链 JSON Schema 见
+              docs/gui-chain.schema.json。
 
             缓存说明:
               元素结果按像素内容、模型和检测参数生成 SHA-256 指纹持久化；OCR 结果按区域
               像素、几何与语言持久化到同一缓存根目录的 ocr 子目录。重复输入命中缓存时
-              直接返回（cacheHit=true）。可用 --cache-dir、settings.json 的
+              直接返回（cacheHit=true）。可用 cacheDir、settings.json 的
               elementCacheDirectory 或环境变量 LINGO_ELEMENT_CACHE_DIR 配置缓存目录。
 
             模型说明:
               本工具不内置 icon_detect_v3.onnx。请将模型放到 lingo-cli.exe 同级
-              Models\icon_detect_v3.onnx，或使用 --model、settings.json 的 elementModelPath、
-              环境变量 LINGO_ICON_MODEL 指定。仅 --ocr 模式不需要模型。
+              Models\icon_detect_v3.onnx，或使用 JSON 的 model、settings.json 的
+              elementModelPath、环境变量 LINGO_ICON_MODEL 指定。仅 OCR 不需要模型。
+
+            示例:
+              lingo-cli actions.json
+              Get-Content actions.json -Raw | lingo-cli
             """);
     }
 }
