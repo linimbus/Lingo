@@ -1,0 +1,323 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="lingo-cli：面向 AI Agent 的 Windows 本地视觉 GUI 自动化命令行工具，以统一 JSON 动作链连接屏幕感知与桌面操作。">
+  <meta name="theme-color" content="#070b14">
+  <meta property="og:title" content="lingo-cli · 本地视觉 GUI 自动化 CLI">
+  <meta property="og:description" content="面向 AI Agent 的 Windows 本地视觉 GUI 自动化命令行工具，本地完成从看见到执行的闭环。">
+  <meta property="og:type" content="website">
+  <title>lingo-cli · 本地视觉 GUI 自动化 CLI</title>
+  <link rel="icon" href="./favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="./styles.css">
+  <script src="./app.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#main" data-i18n="a11y.skip">跳到主要内容</a>
+
+  <header class="site-header">
+    <nav class="nav container" aria-label="主导航" data-i18n-aria-label="a11y.nav">
+      <a class="brand" href="#top" aria-label="lingo-cli 首页" data-i18n-aria-label="a11y.home">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M8.5 7 3.5 12l5 5"></path>
+            <path d="M15.5 7l5 5-5 5"></path>
+          </svg>
+        </span>
+        <span>lingo-cli</span>
+      </a>
+
+      <div class="nav-links">
+        <a href="#strengths" data-i18n="nav.strengths">项目特点</a>
+        <a href="#workflow" data-i18n="nav.workflow">工作方式</a>
+        <a href="#download" data-i18n="nav.download">下载</a>
+        <a href="https://github.com/linimbus/Lingo" target="_blank" rel="noopener">GitHub</a>
+      </div>
+
+      <div class="lang-switch" role="group" aria-label="语言切换" data-i18n-aria-label="a11y.lang">
+        <button type="button" data-set-lang="zh" class="is-active" aria-pressed="true">中文</button>
+        <button type="button" data-set-lang="en" aria-pressed="false">EN</button>
+      </div>
+    </nav>
+  </header>
+
+  <main id="main">
+    <section class="hero" id="top">
+      <div class="container hero-grid">
+        <div class="hero-copy">
+          <p class="eyebrow">
+            <span class="status-dot" aria-hidden="true"></span>
+            <span data-i18n="hero.eyebrow">Windows · 本地优先 · 为 AI Agent 而生</span>
+          </p>
+          <h1>lingo-cli</h1>
+          <p class="hero-sub" data-i18n="hero.sub">面向 AI Agent 的 Windows 本地视觉 GUI 自动化命令行工具。</p>
+          <p class="hero-desc" data-i18n="hero.desc">把屏幕感知、界面理解与鼠标键盘操作收进同一条 JSON 动作链，在本地完成从看见到执行的闭环。</p>
+
+          <div class="hero-actions">
+            <a class="btn btn-primary" href="https://github.com/linimbus/Lingo/releases/latest" target="_blank" rel="noopener">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M12 3v12"></path>
+                <path d="m7 10 5 5 5-5"></path>
+                <path d="M5 21h14"></path>
+              </svg>
+              <span data-i18n="hero.download">下载最新发布</span>
+            </a>
+            <a class="btn btn-ghost" href="#workflow" data-i18n="hero.learn">了解工作方式</a>
+          </div>
+
+          <ul class="badge-list">
+            <li data-i18n="hero.badge1">完全本地运行</li>
+            <li data-i18n="hero.badge2">无需云端 API</li>
+            <li data-i18n="hero.badge3">统一 JSON 输入</li>
+          </ul>
+        </div>
+
+        <div class="hero-visual">
+          <span class="sr-only" data-i18n="hero.visualLabel">JSON 动作链示意</span>
+          <div class="terminal-card" aria-hidden="true">
+            <div class="terminal-bar">
+              <span class="terminal-dots">
+                <span></span><span></span><span></span>
+              </span>
+              <span class="terminal-title">actions.json</span>
+            </div>
+            <pre class="code-block"><code>{
+  <span class="tok-key">"steps"</span><span class="tok-punct">:</span> [
+    <span class="tok-punct">{</span> <span class="tok-key">"action"</span><span class="tok-punct">:</span> <span class="tok-str">"screenshot"</span> <span class="tok-punct">},</span>
+    <span class="tok-punct">{</span> <span class="tok-key">"action"</span><span class="tok-punct">:</span> <span class="tok-str">"ocr"</span> <span class="tok-punct">},</span>
+    <span class="tok-punct">{</span> <span class="tok-key">"action"</span><span class="tok-punct">:</span> <span class="tok-str">"elements"</span> <span class="tok-punct">},</span>
+    <span class="tok-punct">{</span> <span class="tok-key">"action"</span><span class="tok-punct">:</span> <span class="tok-str">"click"</span> <span class="tok-punct">}</span>
+  ]
+}</code></pre>
+            <div class="flow-strip">
+              <span data-i18n="flow.perceive">感知</span>
+              <i aria-hidden="true">→</i>
+              <span data-i18n="flow.understand">理解</span>
+              <i aria-hidden="true">→</i>
+              <span data-i18n="flow.act">执行</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="strengths">
+      <div class="container">
+        <header class="section-head">
+          <p class="section-kicker" data-i18n="strengths.kicker">项目特点</p>
+          <h2 data-i18n="strengths.title">为真实桌面自动化而设计</h2>
+          <p data-i18n="strengths.lead">以本地视觉和结构化动作链为核心，让 AI Agent 在 Windows 桌面上看得见、点得准、可验证。</p>
+        </header>
+
+        <div class="feature-grid">
+          <article class="feature-card">
+            <div class="feature-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M12 3 5 6v5c0 4.4 2.9 8.4 7 10 4.1-1.6 7-5.6 7-10V6l-7-3Z"></path>
+                <path d="m9 12 2 2 4-4"></path>
+              </svg>
+            </div>
+            <h3 data-i18n="feature.local.title">本地优先，隐私可控</h3>
+            <p data-i18n="feature.local.desc">文字识别与元素检测在设备端完成，不依赖云端视觉 API，敏感屏幕内容不出本机。</p>
+          </article>
+
+          <article class="feature-card">
+            <div class="feature-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M10 13a5 5 0 0 0 7.1 0l2-2a5 5 0 0 0-7.1-7.1l-1.1 1.1"></path>
+                <path d="M14 11a5 5 0 0 0-7.1 0l-2 2A5 5 0 0 0 12 20.1l1.1-1.1"></path>
+              </svg>
+            </div>
+            <h3 data-i18n="feature.chain.title">一条 JSON，串起感知与操作</h3>
+            <p data-i18n="feature.chain.desc">截屏、识别、定位、点击与输入在同一条动作链中连续完成，减少往返调用。</p>
+          </article>
+
+          <article class="feature-card">
+            <div class="feature-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M18.4 5.6l-2.1 2.1M7.7 16.3l-2.1 2.1"></path>
+                <circle cx="12" cy="12" r="3.2"></circle>
+              </svg>
+            </div>
+            <h3 data-i18n="feature.agent.title">为 AI Agent 打造</h3>
+            <p data-i18n="feature.agent.desc">结构化 JSON 输入输出与清晰的步骤结果，方便模型规划、执行与校验。</p>
+          </article>
+
+          <article class="feature-card">
+            <div class="feature-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <rect x="3" y="4" width="18" height="16" rx="2"></rect>
+                <path d="M3 9h18M9 9v11"></path>
+              </svg>
+            </div>
+            <h3 data-i18n="feature.windows.title">扎根 Windows 桌面</h3>
+            <p data-i18n="feature.windows.desc">结合系统 OCR、窗口管理与 DirectML 加速，并支持 CPU 回退，适应不同硬件环境。</p>
+          </article>
+
+          <article class="feature-card">
+            <div class="feature-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M4 7h10M18 7h2M4 17h2M10 17h10"></path>
+                <circle cx="16" cy="7" r="2"></circle>
+                <circle cx="8" cy="17" r="2"></circle>
+              </svg>
+            </div>
+            <h3 data-i18n="feature.control.title">可组合，更可控</h3>
+            <p data-i18n="feature.control.desc">步骤级延迟、超时与失败控制，让自动化流程更稳定、更易复现。</p>
+          </article>
+
+          <article class="feature-card">
+            <div class="feature-icon" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <path d="m5 7 5 5-5 5M12 17h7"></path>
+              </svg>
+            </div>
+            <h3 data-i18n="feature.light.title">轻量接入</h3>
+            <p data-i18n="feature.light.desc">单个命令即可运行，支持文件或标准输入，结果输出到标准输出或文件，轻松嵌入脚本与桌面 Agent。</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section class="section section-alt" id="workflow">
+      <div class="container">
+        <header class="section-head">
+          <p class="section-kicker" data-i18n="workflow.kicker">工作方式</p>
+          <h2 data-i18n="workflow.title">看见、理解、执行，一次完成</h2>
+          <p data-i18n="workflow.lead">把识别结果直接变成下一步动作的坐标与输入，让一条动作链完成完整任务。</p>
+        </header>
+
+        <ol class="workflow-grid">
+          <li class="workflow-step">
+            <span class="step-num" aria-hidden="true">01</span>
+            <h3 data-i18n="workflow.one.title">感知界面</h3>
+            <p data-i18n="workflow.one.desc">截取屏幕或窗口，读取文字，并识别按钮、图标等可交互元素。</p>
+            <span class="step-tag" data-i18n="workflow.one.tag">截屏 · OCR · 元素识别</span>
+          </li>
+          <li class="workflow-step">
+            <span class="step-num" aria-hidden="true">02</span>
+            <h3 data-i18n="workflow.two.title">理解与定位</h3>
+            <p data-i18n="workflow.two.desc">在统一的结果中查找目标文字或元素，直接获得可用的屏幕坐标。</p>
+            <span class="step-tag" data-i18n="workflow.two.tag">文本定位 · 元素定位</span>
+          </li>
+          <li class="workflow-step">
+            <span class="step-num" aria-hidden="true">03</span>
+            <h3 data-i18n="workflow.three.title">执行操作</h3>
+            <p data-i18n="workflow.three.desc">将点击、拖拽、滚动、输入与等待组合起来，完成稳定的 GUI 自动化。</p>
+            <span class="step-tag" data-i18n="workflow.three.tag">鼠标 · 键盘 · 窗口</span>
+          </li>
+        </ol>
+
+        <div class="chain-banner">
+          <div class="chain-item">
+            <span class="chain-title" data-i18n="chain.input">统一 JSON 入口</span>
+            <span class="chain-sub" data-i18n="chain.inputSub">actions.json 或 stdin</span>
+          </div>
+          <span class="chain-arrow" aria-hidden="true">→</span>
+          <div class="chain-item">
+            <span class="chain-title" data-i18n="chain.engine">本地执行</span>
+            <span class="chain-sub" data-i18n="chain.engineSub">lingo-cli</span>
+          </div>
+          <span class="chain-arrow" aria-hidden="true">→</span>
+          <div class="chain-item">
+            <span class="chain-title" data-i18n="chain.output">结构化结果</span>
+            <span class="chain-sub" data-i18n="chain.outputSub">JSON 输出</span>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="section" id="download">
+      <div class="container">
+        <div class="download-panel">
+          <div class="download-copy">
+            <p class="section-kicker" data-i18n="download.kicker">获取项目</p>
+            <h2 data-i18n="download.title">开始本地 GUI 自动化</h2>
+            <p data-i18n="download.lead">前往 GitHub Releases 获取最新发布的 CLI 与离线模型包。</p>
+            <div class="download-actions">
+              <a class="btn btn-primary" href="https://github.com/linimbus/Lingo/releases/latest" target="_blank" rel="noopener">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M12 3v12"></path>
+                  <path d="m7 10 5 5 5-5"></path>
+                  <path d="M5 21h14"></path>
+                </svg>
+                <span data-i18n="download.primary">前往下载</span>
+              </a>
+              <a class="btn btn-ghost" href="https://github.com/linimbus/Lingo" target="_blank" rel="noopener" data-i18n="download.source">查看源码</a>
+            </div>
+            <p class="download-note" data-i18n="download.note">下载链接始终指向最新 Release。</p>
+          </div>
+
+          <div class="download-cards">
+            <a class="download-card" href="https://github.com/linimbus/Lingo/releases/latest" target="_blank" rel="noopener">
+              <span class="download-card-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M12 3v12"></path>
+                  <path d="m7 10 5 5 5-5"></path>
+                  <path d="M5 21h14"></path>
+                </svg>
+              </span>
+              <span class="download-card-body">
+                <strong data-i18n="download.cli.title">lingo-cli 运行时</strong>
+                <span data-i18n="download.cli.desc">命令行程序压缩包，解压即可使用</span>
+              </span>
+              <span class="download-card-arrow" aria-hidden="true">→</span>
+            </a>
+
+            <a class="download-card" href="https://github.com/linimbus/Lingo/releases/latest" target="_blank" rel="noopener">
+              <span class="download-card-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="m12 3 8 4.5v9L12 21l-8-4.5v-9L12 3Z"></path>
+                  <path d="m4 7.5 8 4.5 8-4.5M12 12v9"></path>
+                </svg>
+              </span>
+              <span class="download-card-body">
+                <strong data-i18n="download.models.title">离线模型包</strong>
+                <span data-i18n="download.models.desc">图标与 UI 元素检测模型，与 CLI 搭配使用</span>
+              </span>
+              <span class="download-card-arrow" aria-hidden="true">→</span>
+            </a>
+
+            <a class="download-card" href="https://github.com/linimbus/Lingo" target="_blank" rel="noopener">
+              <span class="download-card-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v16H6.5A2.5 2.5 0 0 0 4 21.5v-16Z"></path>
+                  <path d="M4 5.5A2.5 2.5 0 0 0 6.5 8H20"></path>
+                </svg>
+              </span>
+              <span class="download-card-body">
+                <strong data-i18n="download.docs.title">源码与文档</strong>
+                <span data-i18n="download.docs.desc">README、Agent Skill 与 JSON Schema</span>
+              </span>
+              <span class="download-card-arrow" aria-hidden="true">→</span>
+            </a>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <div class="footer-brand-group">
+        <a class="brand brand-footer" href="#top">
+          <span class="brand-mark" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M8.5 7 3.5 12l5 5"></path>
+              <path d="M15.5 7l5 5-5 5"></path>
+            </svg>
+          </span>
+          <span>lingo-cli</span>
+        </a>
+        <p data-i18n="footer.tagline">本地视觉 GUI 自动化，为 AI Agent 而生。</p>
+      </div>
+      <div class="footer-links">
+        <a href="https://github.com/linimbus/Lingo" target="_blank" rel="noopener">GitHub</a>
+        <a href="https://github.com/linimbus/Lingo/releases/latest" target="_blank" rel="noopener">Releases</a>
+        <a href="https://github.com/linimbus/Lingo/blob/main/README.md" target="_blank" rel="noopener">README</a>
+      </div>
+    </div>
+  </footer>
+</body>
+</html>
