@@ -7,6 +7,7 @@
 1. **OCR 文字识别**：基于 Windows 原生 `Windows.Media.Ocr`，返回全文、行/词文本、边界框和中心坐标。
 2. **UI 元素识别**：基于 ONNX Runtime 与 OmniParser `icon_detect_v3`，检测图标、按钮等可交互元素，并融合 OCR 文字生成可读标签。
 3. **实时截屏**：支持主屏、全部显示器虚拟桌面、全屏或指定区域截屏，直接返回 OCR 与元素结果。
+4. **GUI 动作链控制**：通过统一 JSON 输入一次完成窗口、鼠标、键盘、剪贴板与等待条件组成的动作链，支持随机延迟范围和逐步结果返回。
 
 它完全在本地运行，不依赖网络或云端视觉 API；输出结构化 JSON 到标准输出或 `--output` 文件，供 LLM Agent、自动化脚本和 GUI 操作层直接使用。
 
@@ -17,6 +18,7 @@ LLM 本身擅长规划与决策，但很难直接从像素中稳定获取可点�
 - **可直接执行的坐标**：OCR 文本和 UI 元素均返回 `x/y/width/height/right/bottom/centerX/centerY`，LLM 可直接选择 `centerX/centerY` 进行点击或定位。
 - **元素 + 语义融合**：图标框自动关联附近或框内的 OCR 文字，输出 `label`、`text` 和 `textBox`，帮助 LLM 理解“这是一个写着 Export 的按钮”，而不只是看到一堆框。
 - **实时截屏感知闭环**：`screenshot` 命令一次调用即可获取当前屏幕的 OCR 和元素内容，适合“截屏 → LLM 决策 → 执行操作 → 再次截屏”的 GUI Agent 循环。
+- **动作链执行能力**：`lingo-cli gui` 接收 LLM 生成的 JSON 动作链，一次调用连续完成聚焦窗口、点击、拖拽、输入、快捷键、剪贴板粘贴和条件等待；步骤间支持随机延迟范围，避免固定节奏导致界面未就绪或操作过于机械。
 - **区域识别**：支持 `--region` 局部截屏/局部识别，适合关注弹窗、对话框或当前操作区域，降低延迟与噪声。
 - **本地离线、隐私友好**：图片和屏幕内容不会上传到云端，无需 API Key，适合企业内网、敏感桌面和低延迟自动化场景。
 - **轻量且可控**：支持 CPU / DirectML 推理，自动回退 CPU；置信度、NMS、输入尺寸和检测后端均可调；结果带明确字段与退出码，便于 Agent 稳定解析。
@@ -27,9 +29,45 @@ LLM 本身擅长规划与决策，但很难直接从像素中稳定获取可点�
 ```text
 1. LLM/Agent 调用: lingo-cli screenshot --language zh-Hans-CN --output screen.json
 2. CLI 返回: OCR 文本框 + 元素检测框 + 标签 + 中心坐标
-3. LLM 根据目标（如“点击导出按钮”）选择 elements[].centerX/centerY
-4. 自动化层执行鼠标点击/键盘输入
-5. 再次截屏，LLM 验证界面变化并继续下一步
+3. LLM 根据目标（如“点击导出按钮”）选择 elements[].centerX/centerY 并生成 JSON 动作链
+4. LLM/Agent 调用: lingo-cli gui --file actions.json
+5. CLI 按顺序执行动作链并返回每步结果；随后再次截图，LLM 验证界面变化并继续下一步
+```
+
+## GUI 动作链能力
+
+`lingo-cli gui` 把 LLM 生成的一系列 GUI 操作作为一个 JSON 动作链在单次 CLI 调用中连续执行，减少多次进程启动及焦点丢失风险，也便于统一记录每一步结果。
+
+### 支持的操作用途
+
+| 类别 | 支持的操作 |
+| --- | --- |
+| 窗口管理 | `windows` 枚举窗口；`focus` 查找/激活窗口（支持按进程、标题、类名、句柄与超时等待）；`launch` 启动程序或打开文件/URL；`close` / `minimize` / `maximize` / `restore` 窗口状态控制；`window-move` / `window-resize` 移动与调整窗口大小 |
+| 鼠标控制 | `cursor` 获取或移动光标；`move` 移动；`hover` 悬停；`click` / `dblclick` / `rightclick` 点击（支持左/中/右键、次数、修饰键、按住时长）；`mousedown` / `mouseup` 单独按下/释放；`drag` 拖拽；`scroll` 垂直/水平滚轮 |
+| 键盘输入 | `type` 输入文本（文本、文本文件或 Base64，支持字符间隔）；`key` 发送组合键（如 `Ctrl+V`、`Alt+N`，支持重复与按住时长）；`keydown` / `keyup` 单独按住/释放按键 |
+| 剪贴板与文件 | `clipboard` 读取文本/文件列表、清空、设置文本或设置文件列表；`paste` 发送 `Ctrl+V`，可先设置文本或文件列表后粘贴 |
+| 等待与条件 | `wait` 固定毫秒等待；`wait-for` 等待窗口、OCR 文本或元素标签出现/消失，支持超时与轮询、指定屏幕/区域/语言/模型与检测参数 |
+| 动作链调度 | `stopOnError` 控制失败后停止或继续；`delayBetweenMs`、`delayBeforeMs`、`delayAfterMs` 支持毫秒整数或 `{min,max}` 随机延迟范围；全局或单步 `dryRun` 预演；输出每步耗时、延迟、结果或错误 |
+
+### 典型动作链示例
+
+```json
+{
+  "stopOnError": true,
+  "delayBetweenMs": { "min": 100, "max": 300 },
+  "steps": [
+    { "action": "focus", "process": "Weixin", "timeout": 5000 },
+    { "action": "click", "x": 920, "y": 1307, "delayBeforeMs": { "min": 100, "max": 300 } },
+    { "action": "wait-for", "process": "Weixin", "title": "选择文件", "timeout": 5000 },
+    { "action": "type", "text": "hello", "delayAfterMs": { "min": 200, "max": 600 } },
+    { "action": "key", "keys": "Enter" }
+  ]
+}
+```
+
+```powershell
+lingo-cli gui --file actions.json
+lingo-cli gui --file actions.json --dry-run --compact
 ```
 
 ## 目录结构
