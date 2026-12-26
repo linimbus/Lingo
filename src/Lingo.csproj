@@ -9,7 +9,7 @@
     <LangVersion>latest</LangVersion>
     <AssemblyName>lingo-cli</AssemblyName>
     <RootNamespace>LingoCli</RootNamespace>
-    <Version>1.2.0</Version>
+    <Version>1.2.1</Version>
     <Product>Lingo CLI</Product>
     <AssemblyTitle>Lingo CLI</AssemblyTitle>
     <Company>LingoControl</Company>

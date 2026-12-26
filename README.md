@@ -47,6 +47,7 @@ LLM 本身擅长规划与决策，但很难直接从像素中稳定获取可点�
 | 键盘输入 | `type` 输入文本（文本、文本文件或 Base64，支持字符间隔）；`key` 发送组合键（如 `Ctrl+V`、`Alt+N`，支持重复与按住时长）；`keydown` / `keyup` 单独按住/释放按键 |
 | 剪贴板与文件 | `clipboard` 读取文本/文件列表、清空、设置文本或设置文件列表；`paste` 发送 `Ctrl+V`，可先设置文本或文件列表后粘贴 |
 | 等待与条件 | `wait` 固定毫秒等待；`wait-for` 等待窗口、OCR 文本或元素标签出现/消失，支持超时与轮询、指定屏幕/区域/语言/模型与检测参数 |
+| 截图与识别 | `screenshot` 截取屏幕/区域/窗口并可保存 PNG；`ocr` 对当前屏幕/区域/窗口执行 OCR 并返回文本、行、词；`find-text` 在 OCR 结果中按 `contains`/`exact`/`regex` 查找文字并返回坐标；`elements` 执行元素检测并返回元素列表；`find-element` 按 `label`/`text`/`type` 过滤元素并返回匹配坐标 |
 | 动作链调度 | `stopOnError` 控制失败后停止或继续；`delayBetweenMs`、`delayBeforeMs`、`delayAfterMs` 支持毫秒整数或 `{min,max}` 随机延迟范围；全局或单步 `dryRun` 预演；输出每步耗时、延迟、结果或错误 |
 
 ### 典型动作链示例
@@ -355,8 +356,13 @@ JSON 结构：
 | `paste` | 可选 `text`/`textFile`/`file`/`base64` 或 `files` 数组；默认直接发送 Ctrl+V |
 | `wait` | `ms` |
 | `wait-for` | 窗口选择器或 `text` / `elementLabel`、`gone`、`timeout`、`poll`、`screen`、`region`、`language`、`model`、`backend`、`inputSize`、`confidence`、`iou`、`maxDetections` |
+| `screenshot` | `screen`、`region`、`fullscreen`、窗口选择器、`windowCapture`（`screen`/`print`）、`savePath`/`saveImage` |
+| `ocr` | `language`、`screen`、`region`、窗口选择器、`savePath`、`noCache` |
+| `find-text` | `query`、`matchMode`（`contains`/`exact`/`regex`）、`ignoreCase`、`maxResults`、`language`、`screen`、`region`、窗口选择器、`savePath`、`noCache` |
+| `elements` | 可选过滤 `label`/`text`/`type`、`fusion`/`noFusion`、`screen`、`region`、窗口选择器、`model`、`backend`、`inputSize`、`confidence`、`iou`、`maxDetections`、`savePath`、`noCache` |
+| `find-element` | 至少一个 `label`/`text`/`type`，其余字段同 `elements` |
 
-窗口选择器字段：`process`、`title`、`class`/`className`、`hwnd`（十进制或 `0x` 十六进制）。
+窗口选择器字段：`process`、`title`、`class`/`className`、`hwnd`（十进制或 `0x` 十六进制）。视觉类动作（`screenshot`/`ocr`/`find-text`/`elements`/`find-element`）指定窗口选择器时截取该窗口，否则截取 `screen`（默认 `primary`）及可选 `region`；返回的 OCR/元素坐标包含 `originX`/`originY` 及 `screenX`/`screenY`/`screenCenterX`/`screenCenterY` 便于换算屏幕绝对坐标。
 
 ```powershell
 lingo-cli gui --file actions.json --dry-run --compact
@@ -364,7 +370,7 @@ lingo-cli gui --json '{"steps":[{"action":"cursor"}]}'
 lingo-cli gui --file actions.json -o result.json
 ```
 
-全部 27 个动作的完整 JSON 示例见 `src/SKILL.md` 的「全动作示例」章节。
+全部 32 个动作的完整 JSON 示例见 `src/SKILL.md` 的「全动作示例」章节。
 
 ### 全局选项
 

@@ -35,6 +35,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tests\run-tests.ps1 -SkipScr
 
 - CLI contract: help/version output, removed legacy commands/options rejected, unknown options rejected, positional argument validation, numeric option ranges, region validation, output selection conflicts, screenshot option conflicts.
 - GUI action chain: JSON `--dry-run` execution, delay ranges, `stopOnError`, invalid JSON, unknown actions, action allow/deny lists, dangerous key blocking.
+- GUI visual actions: `screenshot`/`ocr`/`find-text`/`elements`/`find-element` dry-run plans and validation; live OCR and element detection through action chains (skipped with `-SkipScreenshot` or when OCR/model unavailable).
 - OCR: English fixture recognition, region cropping with absolute coordinates, `--output` file and `--compact`, disk cache hit.
 - Element detection: elements-only with `--no-fusion`, default combined OCR + elements output, region detection coordinates, backend metadata, element box validity.
 - Screenshot: region capture, `--screen all` metadata, `--fullscreen`, screenshot OCR, screenshot elements-only, default combined screenshot output.

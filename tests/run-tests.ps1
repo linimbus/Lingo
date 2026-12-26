@@ -573,6 +573,121 @@ try {
         Assert-True ($dangerJson.steps[0].error -match "Alt\+F4") "dangerous key error message"
     }
 
+    Run-Test "gui_visual_action_dry_run" {
+        $shotPath = Join-Path $script:TempDir "visual-dryrun.png"
+        $chain = @{
+            steps = @(
+                @{ action = "screenshot"; savePath = $shotPath; region = @{ x = 0; y = 0; width = 100; height = 80 } },
+                @{ action = "ocr"; language = "en-US"; noCache = $true },
+                @{ action = "find-text"; query = "LINGO"; matchMode = "regex"; ignoreCase = $false; maxResults = 5 },
+                @{ action = "elements"; fusion = $true; inputSize = 640 },
+                @{ action = "find-element"; label = "send"; type = "button" },
+                @{ action = "screenshot"; process = "LingoNoSuchProcess"; fullscreen = $true }
+            )
+        }
+        $chainPath = Join-Path $script:TempDir "chain-visual-dryrun.json"
+        [System.IO.File]::WriteAllText($chainPath, ($chain | ConvertTo-Json -Depth 10 -Compress), [System.Text.Encoding]::UTF8)
+        $json = Get-CliJson @("gui", "--file", $chainPath, "--dry-run", "--compact")
+        Assert-Equal $json.ok $true "gui_visual_dryrun ok"
+        Assert-Equal $json.stepCount 6 "gui_visual_dryrun stepCount"
+        Assert-Equal $json.completed 6 "gui_visual_dryrun completed"
+        $steps = @($json.steps)
+        Assert-Equal $steps.Count 6 "gui_visual_dryrun steps count"
+        foreach ($step in $steps) {
+            Assert-Equal $step.evaluated $false "gui_visual_dryrun $($step.action) evaluated"
+        }
+        Assert-Equal $steps[0].saved $false "gui_visual_dryrun screenshot saved"
+        Assert-Equal $steps[0].savePath $shotPath "gui_visual_dryrun savePath"
+        Assert-True (-not (Test-Path $shotPath)) "gui_visual_dryrun should not create image"
+        Assert-Equal @($steps[2].matches).Count 0 "gui_visual_dryrun find-text matches"
+        Assert-Equal @($steps[3].elements).Count 0 "gui_visual_dryrun elements"
+        Assert-Equal @($steps[4].matches).Count 0 "gui_visual_dryrun find-element matches"
+    }
+
+    Run-Test "gui_visual_action_validation" {
+        $chain = @{
+            stopOnError = $false
+            steps = @(
+                @{ action = "find-text" },
+                @{ action = "find-text"; query = "x"; matchMode = "bad" },
+                @{ action = "find-element" },
+                @{ action = "screenshot"; fullscreen = $true; region = "0,0,10,10" },
+                @{ action = "ocr"; windowCapture = "bad" }
+            )
+        }
+        $chainPath = Join-Path $script:TempDir "chain-visual-invalid.json"
+        [System.IO.File]::WriteAllText($chainPath, ($chain | ConvertTo-Json -Depth 10 -Compress), [System.Text.Encoding]::UTF8)
+        $res = Invoke-Cli -Arguments @("gui", "--file", $chainPath, "--dry-run", "--compact")
+        Assert-ExitCode $res 1 "gui_visual_validation exit"
+        $json = $res.Stdout | ConvertFrom-Json
+        Assert-Equal $json.failed 5 "gui_visual_validation failed count"
+        Assert-Equal @($json.steps).Count 5 "gui_visual_validation steps count"
+        foreach ($step in @($json.steps)) {
+            Assert-True (-not [string]::IsNullOrWhiteSpace($step.error)) "gui_visual_validation error for $($step.action)"
+        }
+
+        $denyPath = Join-Path $script:TempDir "chain-visual-deny.json"
+        [System.IO.File]::WriteAllText($denyPath, '{"steps":[{"action":"ocr"}]}', [System.Text.Encoding]::UTF8)
+        $denied = Invoke-Cli -Arguments @("gui", "--file", $denyPath, "--deny-actions", "ocr", "--dry-run", "--compact")
+        Assert-ExitCode $denied 1 "gui_visual deny actions"
+        $deniedJson = $denied.Stdout | ConvertFrom-Json
+        Assert-True (-not [string]::IsNullOrWhiteSpace($deniedJson.steps[0].error)) "gui_visual deny action error"
+    }
+
+    Run-Test "gui_visual_actions_ocr" {
+        if ($SkipScreenshot) { Skip "screenshot tests skipped"; return }
+        if (-not $script:OcrLanguage) { Skip "no OCR language installed"; return }
+        $region = @{ x = 0; y = 0; width = 200; height = 120 }
+        $chain = @{
+            steps = @(
+                @{ action = "screenshot"; region = $region },
+                @{ action = "ocr"; language = $script:OcrLanguage; region = $region; noCache = $true },
+                @{ action = "find-text"; query = "^.*$"; matchMode = "regex"; ignoreCase = $true; maxResults = 3; language = $script:OcrLanguage; region = $region; noCache = $true }
+            )
+        }
+        $chainPath = Join-Path $script:TempDir "chain-visual-ocr.json"
+        [System.IO.File]::WriteAllText($chainPath, ($chain | ConvertTo-Json -Depth 10 -Compress), [System.Text.Encoding]::UTF8)
+        $json = Get-CliJson @("gui", "--file", $chainPath, "--compact")
+        Assert-Equal $json.ok $true "gui_visual_ocr ok"
+        Assert-Equal $json.completed 3 "gui_visual_ocr completed"
+        $steps = @($json.steps)
+        Assert-Equal $steps[0].evaluated $true "gui_visual_ocr screenshot evaluated"
+        Assert-Equal $steps[0].width 200 "gui_visual_ocr screenshot width"
+        Assert-Equal $steps[0].height 120 "gui_visual_ocr screenshot height"
+        Assert-Equal $steps[1].evaluated $true "gui_visual_ocr evaluated"
+        Assert-HasProperty $steps[1] "hasText" "gui_visual_ocr hasText"
+        Assert-Equal $steps[1].region.width 200 "gui_visual_ocr region width"
+        Assert-Equal $steps[1].region.height 120 "gui_visual_ocr region height"
+        Assert-Equal $steps[2].evaluated $true "gui_visual_find_text evaluated"
+        Assert-HasProperty $steps[2] "matches" "gui_visual_find_text matches"
+        Assert-HasProperty $steps[2] "originX" "gui_visual_find_text originX"
+    }
+
+    Run-Test "gui_visual_actions_elements" {
+        if ($SkipScreenshot) { Skip "screenshot tests skipped"; return }
+        if (-not $script:ModelPath) { Skip "icon_detect_v3.onnx not available"; return }
+        $region = @{ x = 0; y = 0; width = 300; height = 200 }
+        $chain = @{
+            steps = @(
+                @{ action = "elements"; model = $script:ModelPath; backend = "cpu"; inputSize = 320; region = $region; noCache = $true },
+                @{ action = "find-element"; model = $script:ModelPath; backend = "cpu"; inputSize = 320; type = "icon"; region = $region; noCache = $true }
+            )
+        }
+        $chainPath = Join-Path $script:TempDir "chain-visual-elements.json"
+        [System.IO.File]::WriteAllText($chainPath, ($chain | ConvertTo-Json -Depth 10 -Compress), [System.Text.Encoding]::UTF8)
+        $json = Get-CliJson @("gui", "--file", $chainPath, "--compact")
+        Assert-Equal $json.ok $true "gui_visual_elements ok"
+        Assert-Equal $json.completed 2 "gui_visual_elements completed"
+        $steps = @($json.steps)
+        Assert-Equal $steps[0].evaluated $true "gui_visual_elements evaluated"
+        Assert-HasProperty $steps[0] "elements" "gui_visual_elements elements"
+        Assert-HasProperty $steps[0] "processing" "gui_visual_elements processing"
+        Assert-Equal $steps[0].region.width 300 "gui_visual_elements region width"
+        Assert-Equal $steps[1].evaluated $true "gui_visual_find_element evaluated"
+        Assert-HasProperty $steps[1] "matches" "gui_visual_find_element matches"
+        Assert-HasProperty $steps[1] "count" "gui_visual_find_element count"
+    }
+
     Run-Test "screenshot_option_validation" {
         $positional = Invoke-Cli -Arguments @("screenshot", $ocrImage)
         Assert-ExitCode $positional 2 "screenshot with positional"

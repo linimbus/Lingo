@@ -796,6 +796,16 @@ internal static partial class Program
                 return GuiStepWait(step, dryRun, token);
             case "wait-for":
                 return await GuiStepWaitForAsync(step, dryRun, token, context).ConfigureAwait(false);
+            case "screenshot":
+                return GuiStepScreenshot(step, dryRun, token);
+            case "ocr":
+                return await GuiStepOcrAsync(step, dryRun, token).ConfigureAwait(false);
+            case "find-text":
+                return await GuiStepFindTextAsync(step, dryRun, token).ConfigureAwait(false);
+            case "elements":
+                return await GuiStepElementsAsync(step, dryRun, token, context, requireFilter: false).ConfigureAwait(false);
+            case "find-element":
+                return await GuiStepElementsAsync(step, dryRun, token, context, requireFilter: true).ConfigureAwait(false);
             default:
                 throw new CliUsageException($"{step.Context}: 未知动作 '{action}'。");
         }
@@ -1695,6 +1705,505 @@ internal static partial class Program
         }
 
         throw new LingoException($"等待条件超时（{timeout}ms）。");
+    }
+
+    private sealed record VisualOptions(
+        bool HasWindow,
+        string? Process,
+        string? Title,
+        string? ClassName,
+        long? Hwnd,
+        string ScreenSelection,
+        string WindowCapture,
+        ImageRegion? Region,
+        string? SavePath,
+        bool Fullscreen);
+
+    private sealed record VisualFrame(LoadedImage Image, FrameSnapshot Frame, WindowMatchInfo? Window);
+
+    private static string? GetStepSavePath(StepArgs step)
+    {
+        string? raw = step.GetString("savePath", "saveImage", "save-image");
+        if (string.IsNullOrWhiteSpace(raw))
+        {
+            return null;
+        }
+
+        try
+        {
+            return Path.GetFullPath(raw.Trim().Trim('"'));
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException or
+                                       System.Security.SecurityException)
+        {
+            throw new CliUsageException($"{step.Context}: savePath 无效：{ex.Message}");
+        }
+    }
+
+    private static AppSettings PrepareVisualSettings(StepArgs step)
+    {
+        AppSettings settings = LoadSettings();
+        string? model = step.GetString("model");
+        if (!string.IsNullOrWhiteSpace(model))
+        {
+            settings.ElementModelPath = Path.GetFullPath(model.Trim().Trim('"'));
+        }
+
+        if (step.GetBool("noCache"))
+        {
+            settings.ElementCacheEnabled = false;
+            settings.OcrCacheEnabled = false;
+        }
+
+        return settings;
+    }
+
+    private static VisualOptions ParseVisualOptions(StepArgs step)
+    {
+        bool fullscreen = step.GetBool("fullscreen");
+        ImageRegion? region = ParseRegionElement(step);
+        if (fullscreen && region is not null)
+        {
+            throw new CliUsageException($"{step.Context}: fullscreen 不能与 region 同时使用。");
+        }
+
+        if (fullscreen)
+        {
+            region = null;
+        }
+
+        (string? process, string? title, string? cls, long? hwnd) = GetWindowSelector(step);
+        bool hasWindow = !string.IsNullOrWhiteSpace(process) || !string.IsNullOrWhiteSpace(title) ||
+            !string.IsNullOrWhiteSpace(cls) || hwnd.HasValue;
+        string windowCapture = (step.GetString("windowCapture", "window-capture") ?? "screen").Trim().ToLowerInvariant();
+        if (windowCapture is not ("screen" or "print"))
+        {
+            throw new CliUsageException($"{step.Context}: windowCapture 只能是 screen 或 print。");
+        }
+
+        string screenSelection = hasWindow ? "primary" : ResolveScreenSelection(step);
+        string? savePath = GetStepSavePath(step);
+        return new VisualOptions(
+            hasWindow, process, title, cls, hwnd, screenSelection, windowCapture, region, savePath, fullscreen);
+    }
+
+    private static JsonObject VisualPlanToNode(VisualOptions options)
+    {
+        JsonNode? regionNode = null;
+        if (options.Region is ImageRegion r)
+        {
+            regionNode = new JsonObject
+            {
+                ["x"] = r.X,
+                ["y"] = r.Y,
+                ["width"] = r.Width,
+                ["height"] = r.Height,
+            };
+        }
+
+        return new JsonObject
+        {
+            ["evaluated"] = false,
+            ["screen"] = options.HasWindow ? null : options.ScreenSelection,
+            ["windowCapture"] = options.HasWindow ? options.WindowCapture : null,
+            ["fullscreen"] = options.Fullscreen,
+            ["region"] = regionNode,
+            ["savePath"] = options.SavePath,
+        };
+    }
+
+    private static VisualFrame CaptureVisualFrame(VisualOptions options, StepArgs step, CancellationToken token)
+    {
+        WindowMatchInfo? window = null;
+        LoadedImage image;
+        if (options.HasWindow)
+        {
+            window = WaitForWindowInfo(step, 0, token);
+            image = CaptureWindowScreenshot(window, options.Region, options.WindowCapture);
+        }
+        else
+        {
+            image = CaptureScreenshot(options.ScreenSelection, options.Region);
+        }
+
+        return new VisualFrame(image, BuildFrame(image), window);
+    }
+
+    private static string? SaveVisualIfRequested(VisualFrame frame, VisualOptions options)
+    {
+        if (options.SavePath is null)
+        {
+            return null;
+        }
+
+        try
+        {
+            SaveImagePng(frame.Image, options.SavePath);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or
+                                       NotSupportedException or System.Security.SecurityException or LingoException)
+        {
+            throw new LingoException($"保存截图失败：{ex.Message}");
+        }
+
+        return options.SavePath;
+    }
+
+    private static JsonObject SerializeToJsonObject<T>(T value)
+    {
+        return JsonSerializer.SerializeToNode(value, JsonDefaults.Options) as JsonObject
+            ?? throw new LingoException("结果序列化失败。");
+    }
+
+    private static JsonNode? ScreenshotToNode(ScreenshotInfo? screenshot)
+    {
+        return screenshot is null ? null : JsonSerializer.SerializeToNode(screenshot, JsonDefaults.Options);
+    }
+
+    private static JsonObject RegionToNode(OcrRegionInfo region)
+    {
+        return new JsonObject
+        {
+            ["x"] = region.X,
+            ["y"] = region.Y,
+            ["width"] = region.Width,
+            ["height"] = region.Height,
+        };
+    }
+
+    private static JsonObject MatchToNode(OcrTextMatch match, int originX, int originY)
+    {
+        return new JsonObject
+        {
+            ["text"] = match.Text,
+            ["lineText"] = match.LineText,
+            ["x"] = match.X,
+            ["y"] = match.Y,
+            ["width"] = match.Width,
+            ["height"] = match.Height,
+            ["right"] = match.Right,
+            ["bottom"] = match.Bottom,
+            ["centerX"] = match.CenterX,
+            ["centerY"] = match.CenterY,
+            ["screenX"] = match.X + originX,
+            ["screenY"] = match.Y + originY,
+            ["screenRight"] = match.Right + originX,
+            ["screenBottom"] = match.Bottom + originY,
+            ["screenCenterX"] = match.CenterX + originX,
+            ["screenCenterY"] = match.CenterY + originY,
+        };
+    }
+
+    private static JsonObject ElementToNode(DetectedElement element, int originX, int originY)
+    {
+        JsonObject node = SerializeToJsonObject(element);
+        node["screenX"] = element.X + originX;
+        node["screenY"] = element.Y + originY;
+        node["screenRight"] = element.Right + originX;
+        node["screenBottom"] = element.Bottom + originY;
+        node["screenCenterX"] = element.CenterX + originX;
+        node["screenCenterY"] = element.CenterY + originY;
+        return node;
+    }
+
+    private static bool MatchesElementFilter(DetectedElement element, string? label, string? text, string? type)
+    {
+        if (!string.IsNullOrWhiteSpace(label))
+        {
+            string needle = NormalizeMatchText(label);
+            if (!NormalizeMatchText(element.Label).Contains(needle) &&
+                !NormalizeMatchText(element.Text).Contains(needle))
+            {
+                return false;
+            }
+        }
+
+        if (!string.IsNullOrWhiteSpace(text))
+        {
+            string needle = NormalizeMatchText(text);
+            if (!NormalizeMatchText(element.Text).Contains(needle) &&
+                !NormalizeMatchText(element.Label).Contains(needle))
+            {
+                return false;
+            }
+        }
+
+        if (!string.IsNullOrWhiteSpace(type))
+        {
+            string needle = NormalizeMatchText(type);
+            if (!NormalizeMatchText(element.Type).Contains(needle) &&
+                !NormalizeMatchText(element.ClassName).Contains(needle))
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private static JsonObject GuiStepScreenshot(StepArgs step, bool dryRun, CancellationToken token)
+    {
+        VisualOptions options = ParseVisualOptions(step);
+        if (dryRun)
+        {
+            JsonObject plan = VisualPlanToNode(options);
+            plan["saved"] = false;
+            plan["savedImagePath"] = options.SavePath;
+            return plan;
+        }
+
+        VisualFrame frame = CaptureVisualFrame(options, step, token);
+        string? savedPath = SaveVisualIfRequested(frame, options);
+        var result = new JsonObject
+        {
+            ["evaluated"] = true,
+            ["saved"] = savedPath is not null,
+            ["savedImagePath"] = savedPath,
+            ["width"] = frame.Image.Width,
+            ["height"] = frame.Image.Height,
+            ["fullWidth"] = frame.Image.FullWidth,
+            ["fullHeight"] = frame.Image.FullHeight,
+            ["x"] = frame.Image.OffsetX,
+            ["y"] = frame.Image.OffsetY,
+            ["screen"] = options.HasWindow ? null : options.ScreenSelection,
+            ["windowCapture"] = options.HasWindow ? options.WindowCapture : null,
+            ["screenshot"] = ScreenshotToNode(frame.Image.Screenshot),
+        };
+        if (frame.Window is not null)
+        {
+            result["window"] = WindowToNode(frame.Window);
+        }
+
+        return result;
+    }
+
+    private static async Task<JsonObject> GuiStepOcrAsync(StepArgs step, bool dryRun, CancellationToken token)
+    {
+        VisualOptions options = ParseVisualOptions(step);
+        AppSettings settings = PrepareVisualSettings(step);
+        string? language = ResolveLanguage(step.GetString("language", "languageTag"), settings);
+        if (dryRun)
+        {
+            JsonObject plan = VisualPlanToNode(options);
+            plan["language"] = language ?? "auto";
+            return plan;
+        }
+
+        VisualFrame frame = CaptureVisualFrame(options, step, token);
+        string? savedPath = SaveVisualIfRequested(frame, options);
+        OcrResultData ocr = await OcrService.RecognizeAsync("gui", frame.Frame, language, settings, token)
+            .ConfigureAwait(false);
+        JsonObject result = SerializeToJsonObject(ocr);
+        result["evaluated"] = true;
+        if (frame.Window is not null)
+        {
+            result["window"] = WindowToNode(frame.Window);
+        }
+
+        if (savedPath is not null)
+        {
+            result["savedImagePath"] = savedPath;
+        }
+
+        return result;
+    }
+
+    private static async Task<JsonObject> GuiStepFindTextAsync(
+        StepArgs step, bool dryRun, CancellationToken token)
+    {
+        VisualOptions options = ParseVisualOptions(step);
+        AppSettings settings = PrepareVisualSettings(step);
+        string? language = ResolveLanguage(step.GetString("language", "languageTag"), settings);
+        string query = step.RequireString("query");
+        string matchMode = (step.GetString("matchMode", "match-mode") ?? "contains").Trim().ToLowerInvariant();
+        if (matchMode is not ("contains" or "exact" or "regex"))
+        {
+            throw new CliUsageException($"{step.Context}: matchMode 只能是 contains、exact 或 regex。");
+        }
+
+        bool ignoreCase = step.GetBool("ignoreCase", true);
+        int maxResults = step.GetInt("maxResults", 1, 500) ?? 20;
+        if (dryRun)
+        {
+            JsonObject plan = VisualPlanToNode(options);
+            plan["query"] = query;
+            plan["matchMode"] = matchMode;
+            plan["ignoreCase"] = ignoreCase;
+            plan["maxResults"] = maxResults;
+            plan["language"] = language ?? "auto";
+            plan["count"] = 0;
+            plan["truncated"] = false;
+            plan["matches"] = new JsonArray();
+            return plan;
+        }
+
+        VisualFrame frame = CaptureVisualFrame(options, step, token);
+        string? savedPath = SaveVisualIfRequested(frame, options);
+        OcrResultData ocr = await OcrService.RecognizeAsync("gui", frame.Frame, language, settings, token)
+            .ConfigureAwait(false);
+        (List<OcrTextMatch> matches, bool truncated) = OcrTextSearch.Find(
+            ocr, query, matchMode, ignoreCase, maxResults);
+        int originX = frame.Image.Screenshot?.X ?? 0;
+        int originY = frame.Image.Screenshot?.Y ?? 0;
+        var result = new JsonObject
+        {
+            ["evaluated"] = true,
+            ["query"] = query,
+            ["matchMode"] = matchMode,
+            ["ignoreCase"] = ignoreCase,
+            ["maxResults"] = maxResults,
+            ["count"] = matches.Count,
+            ["truncated"] = truncated,
+            ["matches"] = new JsonArray(matches.Select(m => (JsonNode?)MatchToNode(m, originX, originY)).ToArray()),
+            ["language"] = ocr.Language,
+            ["region"] = RegionToNode(ocr.Region),
+            ["fullWidth"] = ocr.FullWidth,
+            ["fullHeight"] = ocr.FullHeight,
+            ["cacheHit"] = ocr.CacheHit,
+            ["originX"] = originX,
+            ["originY"] = originY,
+            ["screenshot"] = ScreenshotToNode(frame.Image.Screenshot),
+        };
+        if (frame.Window is not null)
+        {
+            result["window"] = WindowToNode(frame.Window);
+        }
+
+        if (savedPath is not null)
+        {
+            result["savedImagePath"] = savedPath;
+        }
+
+        return result;
+    }
+
+    private static async Task<JsonObject> GuiStepElementsAsync(
+        StepArgs step, bool dryRun, CancellationToken token, GuiChainContext context, bool requireFilter)
+    {
+        VisualOptions options = ParseVisualOptions(step);
+        AppSettings settings = PrepareVisualSettings(step);
+        string? language = ResolveLanguage(step.GetString("language", "languageTag"), settings);
+        bool fusion = step.GetBool("fusion", true) && !step.GetBool("noFusion");
+        string? label = step.GetString("label");
+        string? text = step.GetString("text");
+        string? type = step.GetString("type", "elementType");
+        bool hasFilter = !string.IsNullOrWhiteSpace(label) || !string.IsNullOrWhiteSpace(text) ||
+            !string.IsNullOrWhiteSpace(type);
+        if (requireFilter && !hasFilter)
+        {
+            throw new CliUsageException($"{step.Context}: find-element 至少需要 label、text 或 type 之一。");
+        }
+
+        ElementDetectionOptions elementOptions = BuildElementOptionsFromStep(step, settings);
+        if (dryRun)
+        {
+            JsonObject plan = VisualPlanToNode(options);
+            plan["language"] = language ?? "auto";
+            plan["fusion"] = fusion;
+            plan["label"] = label;
+            plan["text"] = text;
+            plan["type"] = type;
+            plan["evaluated"] = false;
+            if (requireFilter)
+            {
+                plan["count"] = 0;
+                plan["matches"] = new JsonArray();
+            }
+            else
+            {
+                plan["elementCount"] = 0;
+                plan["elements"] = new JsonArray();
+            }
+
+            return plan;
+        }
+
+        VisualFrame frame = CaptureVisualFrame(options, step, token);
+        string? savedPath = SaveVisualIfRequested(frame, options);
+        ElementDetectionService service = context.GetElementService();
+        ElementDetectionData elements;
+        OcrResultData? ocr = null;
+        if (fusion)
+        {
+            (elements, ocr) = await service.DetectWithOcrAsync(
+                "gui", frame.Frame, settings,
+                ct => OcrService.RecognizeAsync("gui", frame.Frame, language, settings, ct),
+                elementOptions, token).ConfigureAwait(false);
+        }
+        else
+        {
+            elements = await service.DetectAsync(
+                "gui", frame.Frame, settings, null, elementOptions, token).ConfigureAwait(false);
+        }
+
+        List<DetectedElement> selected = elements.Elements
+            .Where(element => MatchesElementFilter(element, label, text, type))
+            .ToList();
+        int originX = frame.Image.Screenshot?.X ?? 0;
+        int originY = frame.Image.Screenshot?.Y ?? 0;
+
+        if (!requireFilter)
+        {
+            JsonObject result = SerializeToJsonObject(elements);
+            result["evaluated"] = true;
+            result["elements"] = new JsonArray(selected.Select(e => (JsonNode?)ElementToNode(e, originX, originY)).ToArray());
+            result["elementCount"] = selected.Count;
+            if (hasFilter)
+            {
+                result["totalElementCount"] = elements.ElementCount;
+            }
+
+            result["originX"] = originX;
+            result["originY"] = originY;
+            if (frame.Window is not null)
+            {
+                result["window"] = WindowToNode(frame.Window);
+            }
+
+            if (savedPath is not null)
+            {
+                result["savedImagePath"] = savedPath;
+            }
+
+            return result;
+        }
+
+        var found = new JsonObject
+        {
+            ["evaluated"] = true,
+            ["label"] = label,
+            ["text"] = text,
+            ["type"] = type,
+            ["fusion"] = fusion,
+            ["count"] = selected.Count,
+            ["elementCount"] = elements.ElementCount,
+            ["matches"] = new JsonArray(selected.Select(e => (JsonNode?)ElementToNode(e, originX, originY)).ToArray()),
+            ["region"] = RegionToNode(elements.Region),
+            ["fullWidth"] = elements.FullWidth,
+            ["fullHeight"] = elements.FullHeight,
+            ["modelName"] = elements.ModelName,
+            ["modelVersion"] = elements.ModelVersion,
+            ["cacheHit"] = elements.CacheHit,
+            ["originX"] = originX,
+            ["originY"] = originY,
+            ["screenshot"] = ScreenshotToNode(frame.Image.Screenshot),
+        };
+        if (ocr is not null)
+        {
+            found["language"] = ocr.Language;
+        }
+
+        if (frame.Window is not null)
+        {
+            found["window"] = WindowToNode(frame.Window);
+        }
+
+        if (savedPath is not null)
+        {
+            found["savedImagePath"] = savedPath;
+        }
+
+        return found;
     }
 
     private static int ParseIntText(string raw, string name)

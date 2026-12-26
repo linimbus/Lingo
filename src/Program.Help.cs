@@ -55,13 +55,19 @@ internal static partial class Program
                 windows / focus / launch / close / minimize / maximize / restore /
                 window-move / window-resize / cursor / move / hover / click / dblclick /
                 rightclick / mousedown / mouseup / drag / scroll / type / key / keydown /
-                keyup / clipboard / paste / wait / wait-for
+                keyup / clipboard / paste / wait / wait-for / screenshot / ocr /
+                find-text / elements / find-element
               常用字段:
                 窗口: process/title/class/hwnd/timeout/poll/all
                 点击: x/y/button/count/modifiers/holdMs；拖拽: from/to 或 x1/y1/x2/y2/durationMs；
                 滚动: delta/horizontal/x/y；输入: text/textFile/base64/intervalMs；
                 剪贴板: operation/clear/setText/setFile/setFiles；粘贴: text/textFile/base64/files；
                 等待条件: text/elementLabel/gone/timeout/poll/screen/region/language/model/backend/inputSize
+                视觉识别: screenshot（screen/region/窗口选择器/fullscreen/windowCapture/savePath）；
+                  ocr（language/region/窗口选择器/savePath/noCache）；
+                  find-text（query/matchMode/ignoreCase/maxResults/language/region/窗口选择器）；
+                  elements（fusion/noFusion/region/窗口选择器/model/backend/inputSize/confidence/iou/maxDetections）；
+                  find-element（label/text/type 至少一个，其余同 elements）。
               --dry-run 只解析并返回各步骤计划，不执行实际点击/输入/等待；输出包含每一步结果与耗时。
               安全与超时选项:
                 --allow-actions <a,b,...>  仅允许执行列出的动作（白名单，逗号分隔）

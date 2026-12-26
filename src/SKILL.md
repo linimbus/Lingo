@@ -1,6 +1,6 @@
 ---
 name: lingo-cli
-description: Standalone Windows CLI for local-image or live-screenshot OCR (Windows.Media.Ocr), icon/UI element detection (OmniParser icon_detect_v3 via ONNX Runtime), and JSON action-chain GUI control (window focus, mouse, keyboard, clipboard, wait-for). Use when a task needs OCR text with boxes, actionable UI element boxes/centers/labels, or executing a sequence of GUI actions with dynamic delays in one CLI call.
+description: Standalone Windows CLI for local-image or live-screenshot OCR (Windows.Media.Ocr), icon/UI element detection (OmniParser icon_detect_v3 via ONNX Runtime), and JSON action-chain GUI control (window focus, mouse, keyboard, clipboard, wait-for, screenshot, OCR, find-text, elements, find-element). Use when a task needs OCR text with boxes, actionable UI element boxes/centers/labels, or executing a sequence of GUI actions with dynamic delays in one CLI call.
 ---
 
 # lingo-cli
@@ -180,8 +180,15 @@ lingo-cli --data-dir D:\portable\data info
 | `paste` | 可选 `text`/`textFile`/`file`/`base64` 先设置文本，或 `files` 数组先设置文件列表；不提供则直接发送 Ctrl+V |
 | `wait` | `ms` |
 | `wait-for` | 窗口选择器或 `text` / `elementLabel` 至少一个；`gone` 等待消失、`timeout`（默认 10000）、`poll`（默认 500）、`screen`、`region`、`language`、`model`、`backend`、`inputSize`、`confidence`、`iou`、`maxDetections` |
+| `screenshot` | `screen`、`region`、`fullscreen`、窗口选择器、`windowCapture`（`screen`/`print`）、`savePath`/`saveImage` |
+| `ocr` | `language`、`screen`、`region`、窗口选择器、`savePath`、`noCache` |
+| `find-text` | `query`、`matchMode`（`contains`/`exact`/`regex`）、`ignoreCase`、`maxResults`、`language`、`screen`、`region`、窗口选择器、`savePath`、`noCache` |
+| `elements` | 可选过滤 `label`/`text`/`type`、`fusion`/`noFusion`、`screen`、`region`、窗口选择器、`model`、`backend`、`inputSize`、`confidence`、`iou`、`maxDetections`、`savePath`、`noCache` |
+| `find-element` | 至少一个 `label`/`text`/`type`，其余字段同 `elements` |
 
 窗口选择器字段：`process`、`title`、`class`/`className`、`hwnd`（十进制或 `0x` 十六进制）。
+
+视觉类动作（`screenshot`/`ocr`/`find-text`/`elements`/`find-element`）指定窗口选择器时截取该窗口，否则截取 `screen`（默认 `primary`）及可选 `region`。返回的 OCR/元素坐标包含 `originX`/`originY`（截屏原点）以及 `screenX`/`screenY`/`screenCenterX`/`screenCenterY`，可直接作为 `click`/`move` 的屏幕坐标使用。
 
 ```powershell
 lingo-cli gui --file actions.json
@@ -192,7 +199,7 @@ Get-Content actions.json -Raw | lingo-cli gui --stdin
 
 #### 全动作示例
 
-以下示例覆盖当前支持的全部 27 个动作。它们按类别拆分，便于按需组合；有副作用的操作可先用 `--dry-run` 预演。
+以下示例覆盖当前支持的全部 32 个动作。它们按类别拆分，便于按需组合；有副作用的操作可先用 `--dry-run` 预演。
 
 **窗口管理**
 
@@ -288,6 +295,25 @@ Get-Content actions.json -Raw | lingo-cli gui --stdin
 }
 ```
 
+**截图与识别**
+
+```json
+{
+  "steps": [
+    { "action": "screenshot" },
+    { "action": "screenshot", "savePath": "C:\\temp\\screen.png", "region": { "x": 0, "y": 0, "width": 1280, "height": 720 } },
+    { "action": "screenshot", "process": "Weixin", "windowCapture": "print", "savePath": "C:\\temp\\wechat.png" },
+    { "action": "ocr", "language": "zh-Hans-CN", "region": { "x": 0, "y": 0, "width": 800, "height": 600 } },
+    { "action": "ocr", "process": "Weixin", "language": "zh-Hans-CN", "savePath": "C:\\temp\\wechat-ocr.png" },
+    { "action": "find-text", "query": "发送", "matchMode": "contains", "ignoreCase": true, "maxResults": 10, "language": "zh-Hans-CN" },
+    { "action": "find-text", "query": "^错误[:：].*", "matchMode": "regex", "ignoreCase": false, "region": { "x": 0, "y": 0, "width": 1280, "height": 720 } },
+    { "action": "elements", "fusion": true, "inputSize": 960, "confidence": 0.25, "iou": 0.45, "maxDetections": 100 },
+    { "action": "elements", "fusion": false, "process": "Weixin", "backend": "cpu", "inputSize": 640 },
+    { "action": "find-element", "label": "发送", "model": ".\\Models\\icon_detect_v3.onnx", "backend": "cpu", "inputSize": 960, "confidence": 0.25, "iou": 0.45, "maxDetections": 100 }
+  ]
+}
+```
+
 动作链之间可使用延迟范围：
 
 ```json
@@ -322,7 +348,7 @@ lingo-cli --version
    - 点击按钮/图标：使用 `elements[].centerX/centerY`（合并输出时为 `elements.elements[]`）；`label` 为融合后的按钮文字或附近图标标签。
    - 如果指定了 `--region x,y,w,h`，所有返回坐标仍是**原图/截屏图片坐标**，不要把区域偏移重复相加。
    - 截屏结果坐标相对所选截屏图片；如需虚拟桌面坐标，加上 `screenshot.x` / `screenshot.y`。
-5. **执行动作链**：LLM 根据目标生成 JSON 动作链，写入 `actions.json` 后执行 `lingo-cli gui --file actions.json --output result.json`；可先加 `--dry-run` 预演。动作链中可包含 `focus`、`click`、`type`、`key`、`wait-for` 等步骤，并用 `delayBetweenMs` / `delayBeforeMs` / `delayAfterMs` 的 `{min,max}` 配置随机延迟。
+5. **执行动作链**：LLM 根据目标生成 JSON 动作链，写入 `actions.json` 后执行 `lingo-cli gui --file actions.json --output result.json`；可先加 `--dry-run` 预演。动作链中可包含 `focus`、`click`、`type`、`key`、`wait-for`、`screenshot`、`ocr`、`find-text`、`elements`、`find-element` 等步骤，并用 `delayBetweenMs` / `delayBeforeMs` / `delayAfterMs` 的 `{min,max}` 配置随机延迟。`find-text` / `find-element` 返回的 `screenCenterX` / `screenCenterY` 可直接用于后续 `click`。
 6. 检查动作链返回的 `steps[].ok`、`steps[].error` 和 `ok` 字段；完成后再次执行 `screenshot` 验证界面变化，并继续下一轮决策。
 7. 如果 `elements` 返回 `backend=cpu` 且 `requestedBackend=directml`、`backendFallback=true`，说明 DirectML 初始化失败并已回退 CPU；可改用 `--backend cpu` 消除重试，或检查显卡/驱动/运行时。
 
