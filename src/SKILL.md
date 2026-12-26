@@ -1,16 +1,17 @@
 ---
 name: lingo-cli
-description: Standalone Windows CLI for local-image or live-screenshot OCR (Windows.Media.Ocr) and icon/UI element detection (OmniParser icon_detect_v3 via ONNX Runtime). Use when a task needs high-precision OCR text with boxes, or actionable UI element boxes/centers/labels from a screenshot, live screen or image file.
+description: Standalone Windows CLI for local-image or live-screenshot OCR (Windows.Media.Ocr), icon/UI element detection (OmniParser icon_detect_v3 via ONNX Runtime), and JSON action-chain GUI control (window focus, mouse, keyboard, clipboard, wait-for). Use when a task needs OCR text with boxes, actionable UI element boxes/centers/labels, or executing a sequence of GUI actions with dynamic delays in one CLI call.
 ---
 
 # lingo-cli
 
-`lingo-cli.exe` 是独立发布的本地图片 / 实时截屏识别 CLI，提供两类核心能力：
+`lingo-cli.exe` 是独立发布的本地图片 / 实时截屏视觉识别与 GUI 动作链执行 CLI，提供三类核心能力：
 
 1. **OCR**：Windows 原生高精度 OCR，返回全文、行/词文本、边界框和中心坐标。
 2. **元素识别**：OmniParser `icon_detect_v3` 图标/UI 元素检测，支持 OCR 标签融合、置信度过滤、NMS、动态输入尺寸和 DirectML/CPU 推理。
+3. **GUI 动作链执行**：通过 `lingo-cli gui` 接收 JSON 动作链，一次调用连续执行窗口、鼠标、键盘、剪贴板与等待条件操作，支持步骤间随机延迟范围、失败策略与逐步结果输出。
 
-它可直接处理本地图片文件（PNG / JPEG / BMP / GIF / TIFF 等 System.Drawing 支持的格式）或直接截取当前屏幕，把结构化 JSON 输出到标准输出或 `--output` 文件，便于脚本和 AI Agent 调用。
+它可直接处理本地图片文件（PNG / JPEG / BMP / GIF / TIFF 等 System.Drawing 支持的格式）、直接截取当前屏幕，或根据识别结果生成并执行 GUI 动作链，把结构化 JSON 输出到标准输出或 `--output` 文件，便于脚本和 AI Agent 调用。
 
 ## 环境要求
 
@@ -186,6 +187,117 @@ lingo-cli gui --json '{"steps":[{"action":"cursor"}]}'
 Get-Content actions.json -Raw | lingo-cli gui --stdin
 ```
 
+#### 全动作示例
+
+以下示例覆盖当前支持的全部 27 个动作。它们按类别拆分，便于按需组合；有副作用的操作可先用 `--dry-run` 预演。
+
+**窗口管理**
+
+```json
+{
+  "stopOnError": true,
+  "steps": [
+    { "action": "windows", "process": "Weixin", "title": "微信", "class": "Qt514", "all": false },
+    { "action": "focus", "process": "Weixin", "title": "微信", "className": "Qt514QWindowIcon", "timeout": 5000, "poll": 100 },
+    { "action": "focus", "hwnd": "0x4F1A2C", "timeout": 3000 },
+    { "action": "launch", "target": "notepad.exe", "args": ["D:\\notes.txt"], "cwd": "D:\\", "waitProcess": "notepad", "waitTitle": "notes.txt", "timeout": 5000, "poll": 100 },
+    { "action": "window-move", "process": "notepad", "x": 100, "y": 100, "timeout": 3000 },
+    { "action": "window-resize", "process": "notepad", "width": 900, "height": 600, "timeout": 3000 },
+    { "action": "minimize", "process": "notepad", "timeout": 3000 },
+    { "action": "maximize", "process": "notepad", "timeout": 3000 },
+    { "action": "restore", "process": "notepad", "timeout": 3000 },
+    { "action": "close", "process": "notepad", "timeout": 3000 }
+  ]
+}
+```
+
+**鼠标、拖拽与滚动**
+
+```json
+{
+  "steps": [
+    { "action": "cursor" },
+    { "action": "cursor", "x": 100, "y": 200 },
+    { "action": "move", "x": 120, "y": 220 },
+    { "action": "hover", "x": 120, "y": 220, "durationMs": 300 },
+    { "action": "click", "x": 120, "y": 220, "button": "left", "count": 1, "modifiers": ["Ctrl"], "holdMs": 50 },
+    { "action": "dblclick", "x": 120, "y": 220, "button": "left" },
+    { "action": "rightclick", "x": 120, "y": 220 },
+    { "action": "mousedown", "x": 120, "y": 220, "button": "left" },
+    { "action": "mouseup", "x": 120, "y": 220, "button": "left" },
+    { "action": "drag", "from": { "x": 100, "y": 200 }, "to": { "x": 400, "y": 300 }, "button": "left", "modifiers": ["Shift"], "durationMs": 500, "holdMs": 100 },
+    { "action": "drag", "x1": 100, "y1": 200, "x2": 400, "y2": 300, "durationMs": 400 },
+    { "action": "scroll", "x": 500, "y": 400, "delta": 5, "horizontal": false },
+    { "action": "scroll", "x": 500, "y": 400, "delta": -3, "horizontal": true }
+  ]
+}
+```
+
+**键盘输入**
+
+```json
+{
+  "steps": [
+    { "action": "type", "text": "hello 世界", "intervalMs": 10 },
+    { "action": "type", "textFile": "C:\\temp\\text.txt", "intervalMs": 8 },
+    { "action": "type", "base64": "aGVsbG8=" },
+    { "action": "key", "keys": "Ctrl+V", "repeat": 1, "holdMs": 20 },
+    { "action": "keydown", "keys": "Shift" },
+    { "action": "keyup", "keys": "Shift" }
+  ]
+}
+```
+
+**剪贴板与粘贴**
+
+```json
+{
+  "steps": [
+    { "action": "clipboard" },
+    { "action": "clipboard", "operation": "get" },
+    { "action": "clipboard", "operation": "setText", "setText": "hello" },
+    { "action": "clipboard", "setText": "hello" },
+    { "action": "clipboard", "textFile": "C:\\temp\\text.txt" },
+    { "action": "clipboard", "base64": "aGVsbG8=" },
+    { "action": "clipboard", "operation": "setFiles", "setFiles": ["D:\\file1.txt", "D:\\file2.txt"] },
+    { "action": "clipboard", "setFile": "D:\\file.txt" },
+    { "action": "clipboard", "clear": true },
+    { "action": "paste" },
+    { "action": "paste", "text": "hello" },
+    { "action": "paste", "textFile": "C:\\temp\\text.txt" },
+    { "action": "paste", "files": ["D:\\file.txt"] }
+  ]
+}
+```
+
+**等待与条件**
+
+```json
+{
+  "steps": [
+    { "action": "wait", "ms": 200 },
+    { "action": "wait-for", "process": "Weixin", "title": "选择文件", "timeout": 5000, "poll": 200 },
+    { "action": "wait-for", "text": "发送成功", "language": "zh-Hans-CN", "timeout": 10000 },
+    { "action": "wait-for", "elementLabel": "发送", "model": ".\\Models\\icon_detect_v3.onnx", "backend": "cpu", "inputSize": 960, "confidence": 0.25, "iou": 0.45, "maxDetections": 100, "timeout": 10000 },
+    { "action": "wait-for", "process": "Weixin", "title": "选择文件", "gone": true, "timeout": 5000 },
+    { "action": "wait-for", "text": "处理中", "gone": true, "screen": "primary", "region": { "x": 0, "y": 0, "width": 800, "height": 600 }, "timeout": 10000 }
+  ]
+}
+```
+
+动作链之间可使用延迟范围：
+
+```json
+{
+  "delayBetweenMs": { "min": 100, "max": 300 },
+  "steps": [
+    { "action": "move", "x": 100, "y": 200, "delayBeforeMs": 50 },
+    { "action": "click", "x": 100, "y": 200, "delayAfterMs": { "min": 200, "max": 500 } },
+    { "action": "wait", "ms": 100 }
+  ]
+}
+```
+
 ### 全局选项
 
 ```powershell
@@ -207,7 +319,36 @@ lingo-cli --version
    - 点击按钮/图标：使用 `elements[].centerX/centerY`（合并输出时为 `elements.elements[]`）；`label` 为融合后的按钮文字或附近图标标签。
    - 如果指定了 `--region x,y,w,h`，所有返回坐标仍是**原图/截屏图片坐标**，不要把区域偏移重复相加。
    - 截屏结果坐标相对所选截屏图片；如需虚拟桌面坐标，加上 `screenshot.x` / `screenshot.y`。
-5. 如果 `elements` 返回 `backend=cpu` 且 `requestedBackend=directml`、`backendFallback=true`，说明 DirectML 初始化失败并已回退 CPU；可改用 `--backend cpu` 消除重试，或检查显卡/驱动/运行时。
+5. **执行动作链**：LLM 根据目标生成 JSON 动作链，写入 `actions.json` 后执行 `lingo-cli gui --file actions.json --output result.json`；可先加 `--dry-run` 预演。动作链中可包含 `focus`、`click`、`type`、`key`、`wait-for` 等步骤，并用 `delayBetweenMs` / `delayBeforeMs` / `delayAfterMs` 的 `{min,max}` 配置随机延迟。
+6. 检查动作链返回的 `steps[].ok`、`steps[].error` 和 `ok` 字段；完成后再次执行 `screenshot` 验证界面变化，并继续下一轮决策。
+7. 如果 `elements` 返回 `backend=cpu` 且 `requestedBackend=directml`、`backendFallback=true`，说明 DirectML 初始化失败并已回退 CPU；可改用 `--backend cpu` 消除重试，或检查显卡/驱动/运行时。
+
+## 示例：识别后生成并执行 GUI 动作链
+
+```powershell
+# 1. 先识别当前屏幕，获取 OCR 与元素坐标
+lingo-cli screenshot --ocr --elements --language zh-Hans-CN --input-size 960 --output screen.json
+
+# 2. 大模型读取 screen.json，生成动作链 actions.json 后预演并执行
+lingo-cli gui --file actions.json --dry-run --compact
+lingo-cli gui --file actions.json --output result.json
+```
+
+`actions.json` 示例（等待界面元素出现后点击、输入并回车，步骤间随机延迟 100–300ms）：
+
+```json
+{
+  "stopOnError": true,
+  "delayBetweenMs": { "min": 100, "max": 300 },
+  "steps": [
+    { "action": "focus", "process": "Weixin", "timeout": 5000 },
+    { "action": "wait-for", "process": "Weixin", "text": "文件传输助手", "timeout": 5000 },
+    { "action": "click", "x": 556, "y": 606, "delayBeforeMs": { "min": 100, "max": 300 } },
+    { "action": "type", "text": "hello" },
+    { "action": "key", "keys": "Enter", "delayAfterMs": { "min": 200, "max": 500 } }
+  ]
+}
+```
 
 ## 常见问题
 

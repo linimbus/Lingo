@@ -361,6 +361,8 @@ lingo-cli gui --json '{"steps":[{"action":"cursor"}]}'
 lingo-cli gui --file actions.json -o result.json
 ```
 
+全部 27 个动作的完整 JSON 示例见 `src/SKILL.md` 的「全动作示例」章节。
+
 ### 全局选项
 
 ```powershell

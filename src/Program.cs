@@ -1416,7 +1416,7 @@ internal static class Program
 
     private static string ReadStepTextSource(StepArgs step, bool allowTextProperty = true)
     {
-        string? text = allowTextProperty ? step.GetString("text") : null;
+        string? text = allowTextProperty ? step.GetString("text", "setText") : null;
         string? file = step.GetString("textFile", "file");
         string? base64 = step.GetString("base64");
         int sources = (text is null ? 0 : 1) + (file is null ? 0 : 1) + (base64 is null ? 0 : 1);
@@ -1531,6 +1531,11 @@ internal static class Program
             if (step.Has("setFiles"))
             {
                 paths.AddRange(step.GetStringArray("setFiles"));
+            }
+
+            if (step.Has("files"))
+            {
+                paths.AddRange(step.GetStringArray("files"));
             }
 
             if (paths.Count == 0)
