@@ -876,7 +876,30 @@ public static class OcrService
         };
     }
 
+    private static readonly object EngineCacheLock = new();
+    private static readonly Dictionary<string, (OcrEngine Engine, string LanguageTag)> EngineCache =
+        new(StringComparer.OrdinalIgnoreCase);
+
     private static (OcrEngine Engine, string LanguageTag) CreateEngine(string? requestedLanguage)
+    {
+        string cacheKey = string.IsNullOrWhiteSpace(requestedLanguage) ||
+            string.Equals(requestedLanguage.Trim(), "auto", StringComparison.OrdinalIgnoreCase)
+                ? "auto"
+                : requestedLanguage.Trim().Replace('_', '-').ToLowerInvariant();
+        lock (EngineCacheLock)
+        {
+            if (EngineCache.TryGetValue(cacheKey, out (OcrEngine Engine, string LanguageTag) cached))
+            {
+                return cached;
+            }
+
+            (OcrEngine Engine, string LanguageTag) created = CreateEngineCore(requestedLanguage);
+            EngineCache[cacheKey] = created;
+            return created;
+        }
+    }
+
+    private static (OcrEngine Engine, string LanguageTag) CreateEngineCore(string? requestedLanguage)
     {
         IReadOnlyList<Language> available = OcrEngine.AvailableRecognizerLanguages;
         if (available.Count == 0)

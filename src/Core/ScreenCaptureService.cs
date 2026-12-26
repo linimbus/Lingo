@@ -36,6 +36,9 @@ public static class ScreenCaptureService
     private static extern bool SetProcessDpiAwarenessContext(IntPtr value);
 
     [DllImport("user32.dll")]
+    private static extern bool PrintWindow(IntPtr hwnd, IntPtr hdcBlt, uint nFlags);
+
+    [DllImport("user32.dll")]
     private static extern bool SetProcessDPIAware();
 
     private static void EnsureDpiAwareness()
@@ -168,6 +171,116 @@ public static class ScreenCaptureService
         }
 
         return CaptureBounds(bounds.Left, bounds.Top, bounds.Width, bounds.Height, selectionLabel, screenIndex, deviceName);
+    }
+
+    /// <summary>Captures a window using screen-region copy or PrintWindow (which can work when occluded).</summary>
+    public static CapturedScreen CaptureWindow(WindowMatchInfo window, string? method)
+    {
+        EnsureDpiAwareness();
+        string normalized = string.IsNullOrWhiteSpace(method) ? "screen" : method.Trim().ToLowerInvariant();
+        string device = string.IsNullOrWhiteSpace(window.Title) ? window.ProcessName : window.Title;
+        if (normalized == "screen")
+        {
+            return CaptureBounds(window.X, window.Y, window.Width, window.Height, "window", -1, device);
+        }
+
+        if (normalized != "print")
+        {
+            throw new LingoException("窗口截图方式只能是 screen 或 print。");
+        }
+
+        int width = window.Width;
+        int height = window.Height;
+        if (width <= 0 || height <= 0)
+        {
+            throw new LingoException("窗口尺寸无效，无法截屏。");
+        }
+
+        if ((long)width * height > 200_000_000)
+        {
+            throw new LingoException($"截屏尺寸过大（{width}×{height}），最大支持 2 亿像素。");
+        }
+
+        long started = Stopwatch.GetTimestamp();
+        try
+        {
+            using var bitmap = new Bitmap(width, height, PixelFormat.Format32bppRgb);
+            using (Graphics graphics = Graphics.FromImage(bitmap))
+            {
+                graphics.Clear(Color.Black);
+                IntPtr hdc = graphics.GetHdc();
+                bool success;
+                try
+                {
+                    // PW_RENDERFULLCONTENT (2) works for many modern windows and DWM-composited apps.
+                    success = PrintWindow(new IntPtr(window.Hwnd), hdc, 2);
+                }
+                finally
+                {
+                    graphics.ReleaseHdc(hdc);
+                }
+
+                if (!success)
+                {
+                    throw new LingoException("PrintWindow 调用失败，请尝试 --window-capture screen。");
+                }
+            }
+
+            byte[] bgra = new byte[width * height * 4];
+            BitmapData data = bitmap.LockBits(
+                new Rectangle(0, 0, width, height), ImageLockMode.ReadOnly, PixelFormat.Format32bppRgb);
+            try
+            {
+                int rowBytes = width * 4;
+                if (data.Stride == rowBytes)
+                {
+                    Marshal.Copy(data.Scan0, bgra, 0, bgra.Length);
+                }
+                else
+                {
+                    for (int row = 0; row < height; row++)
+                    {
+                        Marshal.Copy(
+                            IntPtr.Add(data.Scan0, row * data.Stride),
+                            bgra,
+                            row * rowBytes,
+                            rowBytes);
+                    }
+                }
+            }
+            finally
+            {
+                bitmap.UnlockBits(data);
+            }
+
+            for (int i = 3; i < bgra.Length; i += 4)
+            {
+                bgra[i] = 255;
+            }
+
+            long captureMs = Math.Max(0, (long)Math.Round(Stopwatch.GetElapsedTime(started).TotalMilliseconds));
+            return new CapturedScreen
+            {
+                Bgra = bgra,
+                Width = width,
+                Height = height,
+                Screenshot = new ScreenshotInfo
+                {
+                    Selection = "window",
+                    ScreenIndex = -1,
+                    DeviceName = device,
+                    X = window.X,
+                    Y = window.Y,
+                    Width = width,
+                    Height = height,
+                    CaptureMs = captureMs,
+                },
+            };
+        }
+        catch (Exception ex) when (ex is not LingoException)
+        {
+            throw new LingoException($"窗口截图失败：{ex.Message}");
+        }
     }
 
     /// <summary>Captures an arbitrary desktop rectangle (used for window capture and screen targets).</summary>

@@ -4,7 +4,8 @@
 param(
     [string]$Exe = "",
     [string]$Model = "",
-    [switch]$KeepTemp
+    [switch]$KeepTemp,
+    [switch]$SkipScreenshot
 )
 
 $ErrorActionPreference = "Stop"
@@ -506,6 +507,72 @@ try {
         Assert-ExitCode $noFusionWithOcr 2 "--no-fusion with --ocr"
     }
 
+    Run-Test "gui_chain_dry_run" {
+        $chainPath = Join-Path $script:TempDir "chain-dryrun.json"
+        $chainJson = @'
+{
+  "stopOnError": true,
+  "delayBetweenMs": { "min": 1, "max": 3 },
+  "steps": [
+    { "action": "cursor" },
+    { "action": "windows", "process": "LingoNoSuchProcess" },
+    { "action": "clipboard", "operation": "get" },
+    { "action": "click", "x": 5, "y": 5, "modifiers": ["Ctrl"], "delayBeforeMs": { "min": 1, "max": 5 } },
+    { "action": "wait-for", "process": "Weixin", "timeout": 100 },
+    { "action": "wait", "ms": 20 }
+  ]
+}
+'@
+        [System.IO.File]::WriteAllText($chainPath, $chainJson, [System.Text.Encoding]::UTF8)
+        $json = Get-CliJson @("gui", "--file", $chainPath, "--dry-run", "--compact")
+        Assert-Equal $json.action "chain" "gui_chain_dry_run action"
+        Assert-Equal $json.ok $true "gui_chain_dry_run ok"
+        Assert-Equal $json.dryRun $true "gui_chain_dry_run dryRun"
+        Assert-Equal $json.stepCount 6 "gui_chain_dry_run stepCount"
+        Assert-Equal $json.completed 6 "gui_chain_dry_run completed"
+        Assert-Equal $json.failed 0 "gui_chain_dry_run failed"
+        $steps = @($json.steps)
+        Assert-Equal $steps.Count 6 "gui_chain_dry_run steps count"
+        Assert-True ($steps[3].delayBeforeMs -ge 1 -and $steps[3].delayBeforeMs -le 5) "gui_chain delayBefore range"
+        Assert-True ($steps[3].delayAfterMs -ge 1 -and $steps[3].delayAfterMs -le 3) "gui_chain delayAfter range"
+        Assert-Equal $steps[4].evaluated $false "gui_chain wait-for dryRun not evaluated"
+    }
+
+    Run-Test "gui_chain_validation_and_safety" {
+        $oldStyle = Invoke-Cli -Arguments @("gui", "click", "--x", "10", "--y", "20")
+        Assert-ExitCode $oldStyle 2 "old gui action CLI parameters"
+
+        $invalidPath = Join-Path $script:TempDir "chain-invalid.json"
+        [System.IO.File]::WriteAllText($invalidPath, "{ not valid json", [System.Text.Encoding]::UTF8)
+        $invalid = Invoke-Cli -Arguments @("gui", "--file", $invalidPath)
+        Assert-ExitCode $invalid 2 "invalid GUI JSON"
+
+        $unknownPath = Join-Path $script:TempDir "chain-unknown.json"
+        [System.IO.File]::WriteAllText($unknownPath, '{"steps":[{"action":"no-such-action"},{"action":"cursor"}]}', [System.Text.Encoding]::UTF8)
+        $unknown = Invoke-Cli -Arguments @("gui", "--file", $unknownPath, "--dry-run", "--compact")
+        Assert-ExitCode $unknown 1 "unknown GUI action"
+        $unknownJson = $unknown.Stdout | ConvertFrom-Json
+        Assert-Equal $unknownJson.ok $false "unknown GUI action ok"
+        Assert-Equal $unknownJson.failed 1 "unknown GUI action failed"
+        Assert-Equal $unknownJson.stoppedEarly $true "unknown GUI action stoppedEarly"
+        Assert-True (-not [string]::IsNullOrWhiteSpace($unknownJson.steps[0].error)) "unknown GUI action error message"
+
+        $continuePath = Join-Path $script:TempDir "chain-continue.json"
+        [System.IO.File]::WriteAllText($continuePath, '{"stopOnError":false,"steps":[{"action":"no-such-action"},{"action":"cursor"}]}', [System.Text.Encoding]::UTF8)
+        $denied = Invoke-Cli -Arguments @("gui", "--file", $continuePath, "--deny-actions", "cursor", "--dry-run", "--compact")
+        Assert-ExitCode $denied 1 "deny actions"
+        $deniedJson = $denied.Stdout | ConvertFrom-Json
+        Assert-Equal @($deniedJson.steps).Count 2 "deny actions continue after unknown action"
+        Assert-Equal $deniedJson.failed 2 "deny actions failed count"
+
+        $dangerPath = Join-Path $script:TempDir "chain-danger.json"
+        [System.IO.File]::WriteAllText($dangerPath, '{"steps":[{"action":"key","keys":"Alt+F4"}]}', [System.Text.Encoding]::UTF8)
+        $danger = Invoke-Cli -Arguments @("gui", "--file", $dangerPath, "--dry-run", "--block-dangerous-keys", "--compact")
+        Assert-ExitCode $danger 1 "block dangerous keys"
+        $dangerJson = $danger.Stdout | ConvertFrom-Json
+        Assert-True ($dangerJson.steps[0].error -match "Alt\+F4") "dangerous key error message"
+    }
+
     Run-Test "screenshot_option_validation" {
         $positional = Invoke-Cli -Arguments @("screenshot", $ocrImage)
         Assert-ExitCode $positional 2 "screenshot with positional"
@@ -646,6 +713,7 @@ try {
     # ---------------------------------------------------------------------
 
     Run-Test "screenshot_region_ocr" {
+        if ($SkipScreenshot) { Skip "screenshot tests skipped"; return }
         if (-not $script:OcrLanguage) { Skip "no OCR language installed"; return }
         $json = Get-CliJson @("screenshot", "--ocr", "--region", "0,0,320,240", "--language", $script:OcrLanguage, "--no-cache", "--compact")
         Assert-ScreenshotShape $json "primary" 320 240 "screenshot_region_ocr"
@@ -658,6 +726,7 @@ try {
     }
 
     Run-Test "screenshot_all_screens_metadata" {
+        if ($SkipScreenshot) { Skip "screenshot tests skipped"; return }
         if (-not $script:OcrLanguage) { Skip "no OCR language installed"; return }
         $json = Get-CliJson @("screenshot", "--ocr", "--screen", "all", "--region", "0,0,160,120", "--language", $script:OcrLanguage, "--no-cache", "--compact")
         Assert-ScreenshotShape $json "all" 160 120 "screenshot_all"
@@ -667,6 +736,7 @@ try {
     }
 
     Run-Test "screenshot_fullscreen_ocr" {
+        if ($SkipScreenshot) { Skip "screenshot tests skipped"; return }
         if (-not $script:OcrLanguage) { Skip "no OCR language installed"; return }
         $json = Get-CliJson @("screenshot", "--ocr", "--fullscreen", "--language", $script:OcrLanguage, "--no-cache", "--compact")
         Assert-ScreenshotShape $json "primary" 1 1 "screenshot_fullscreen"
@@ -678,6 +748,7 @@ try {
     }
 
     Run-Test "screenshot_elements_only" {
+        if ($SkipScreenshot) { Skip "screenshot tests skipped"; return }
         if (-not $script:ModelPath) { Skip "icon_detect_v3.onnx not available"; return }
         $json = Get-CliJson @("screenshot", "--elements", "--no-fusion", "--region", "0,0,320,240", "--model", $script:ModelPath, "--backend", "cpu", "--input-size", "320", "--no-cache", "--compact")
         Assert-ScreenshotShape $json "primary" 320 240 "screenshot_elements"
@@ -689,6 +760,7 @@ try {
     }
 
     Run-Test "screenshot_default_returns_ocr_and_elements" {
+        if ($SkipScreenshot) { Skip "screenshot tests skipped"; return }
         if (-not $script:ModelPath) { Skip "icon_detect_v3.onnx not available"; return }
         if (-not $script:OcrLanguage) { Skip "no OCR language installed"; return }
         $json = Get-CliJson @("screenshot", "--region", "0,0,160,120", "--language", $script:OcrLanguage, "--model", $script:ModelPath, "--backend", "cpu", "--input-size", "320", "--no-cache", "--compact")

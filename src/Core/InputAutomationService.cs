@@ -835,6 +835,13 @@ public static class InputAutomationService
         return DescribeWindow(handle, GetForegroundWindow() == handle);
     }
 
+    public static WindowMatchInfo? GetForegroundWindowInfo()
+    {
+        EnsureDpiAwareness();
+        IntPtr handle = GetForegroundWindow();
+        return handle == IntPtr.Zero ? null : DescribeWindow(handle, true);
+    }
+
     public static void CloseWindow(long hwnd)
     {
         var handle = new IntPtr(hwnd);

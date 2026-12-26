@@ -91,6 +91,7 @@ lingo-cli screenshot --screen all --fullscreen --backend cpu
 | `--region x,y,w,h` | 仅截取所选屏幕目标中的指定区域；返回坐标相对该截屏图片 |
 | `--save-image <文件>` | 将本次捕获的截图保存为 PNG |
 | `--window-process` / `--window-title` / `--window-class` / `--window-hwnd` | 只捕获匹配的窗口区域 |
+| `--window-capture screen\|print` | 窗口截图方式：`screen`（默认，屏幕区域复制）或 `print`（PrintWindow，可捕获被遮挡窗口） |
 
 - `--fullscreen` 与 `--region` 互斥；都不指定时默认截取主显示器全屏。
 - `screenshot` 字段：`selection`、`screenIndex`、`deviceName`、`x/y/width/height`、`captureMs`。
@@ -130,7 +131,7 @@ lingo-cli --data-dir D:\portable\data info
 - `--json '<JSON>'`：直接传入 JSON 字符串
 - `--stdin`：从标准输入读取 JSON
 
-全局选项：`--dry-run`（只解析并返回各步骤计划，不实际执行/不等待）、`--compact`、`-o, --output <文件>`。
+全局选项：`--dry-run`（只解析并返回各步骤计划，不实际执行/不等待）、`--compact`、`-o, --output <文件>`、`--allow-actions <a,b>`（动作白名单）、`--deny-actions <a,b>`（动作黑名单）、`--block-dangerous-keys`（禁止 Win 键、Alt+F4 等危险组合键）、`--timeout-ms <ms>`（整条链超时，支持 Ctrl+C 取消）。动作执行前会校验坐标是否在虚拟屏幕范围内。
 
 顶层 JSON 结构：
 
@@ -152,7 +153,9 @@ lingo-cli --data-dir D:\portable\data info
 - `delayBetweenMs`（别名 `defaultDelayMs`）：默认步骤间延迟，可为毫秒整数或 `{"min":整数,"max":整数}` 随机范围。
 - 每一步可选 `delayBeforeMs` / `delayAfterMs`（别名 `delayMs`）：毫秒整数或随机范围，每次执行在该范围内随机取值；单步显式配置优先于 `delayBetweenMs`。
 - 每一步可选 `dryRun: true` 覆盖全局 `--dry-run`。
-- 输出 JSON 包含：`ok`、`action: "chain"`、`dryRun`、`stepCount`、`completed`、`failed`、`stoppedEarly`、`elapsedMs`、`steps[]`；每个步骤包含 `index`、`action`、`ok`、`dryRun`、实际 `delayBeforeMs` / `delayAfterMs`、`elapsedMs`、动作结果字段，失败时包含 `error`。
+- 每一步可选 `expectProcess` / `expectTitle` / `expectClass` / `expectHwnd`：执行前校验前台窗口，不匹配则步骤失败（`--dry-run` 下跳过运行时校验）。
+- 输出 JSON 包含：`ok`、`action: "chain"`、`dryRun`、`stepCount`、`completed`、`failed`、`stoppedEarly`、`cancelled`、`timedOut`、`elapsedMs`、`steps[]`；每个步骤包含 `index`、`action`、`ok`、`dryRun`、实际 `delayBeforeMs` / `delayAfterMs`、`elapsedMs`、动作结果字段，失败时包含 `error`。
+- JSON Schema 见仓库 `docs/gui-chain.schema.json`。
 
 支持的步骤动作（`steps[].action`）：
 

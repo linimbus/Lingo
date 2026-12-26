@@ -1,0 +1,195 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/linimbus/Lingo/docs/gui-chain.schema.json",
+  "title": "lingo-cli GUI Action Chain",
+  "type": "object",
+  "required": ["steps"],
+  "properties": {
+    "stopOnError": {
+      "type": "boolean",
+      "default": true,
+      "description": "Stop the chain immediately when a step fails; false continues remaining steps."
+    },
+    "delayBetweenMs": {
+      "$ref": "#/$defs/delay",
+      "description": "Default delay between steps; integer milliseconds or randomized {min,max} range."
+    },
+    "defaultDelayMs": {
+      "$ref": "#/$defs/delay",
+      "description": "Alias of delayBetweenMs."
+    },
+    "steps": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 1000,
+      "items": { "$ref": "#/$defs/step" }
+    }
+  },
+  "additionalProperties": true,
+  "$defs": {
+    "delay": {
+      "oneOf": [
+        { "type": "integer", "minimum": 0, "maximum": 120000 },
+        {
+          "type": "object",
+          "required": ["min", "max"],
+          "properties": {
+            "min": { "type": "integer", "minimum": 0, "maximum": 120000 },
+            "max": { "type": "integer", "minimum": 0, "maximum": 120000 }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+    "hwnd": {
+      "oneOf": [
+        { "type": "integer", "minimum": 0 },
+        { "type": "string", "pattern": "^(0x[0-9a-fA-F]+|[0-9]+)$" }
+      ]
+    },
+    "point": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["x", "y"],
+          "properties": {
+            "x": { "type": "integer" },
+            "y": { "type": "integer" }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "array",
+          "prefixItems": [{ "type": "integer" }, { "type": "integer" }],
+          "minItems": 2,
+          "maxItems": 2
+        },
+        { "type": "string", "pattern": "^\\s*-?\\d+\\s*,\\s*-?\\d+\\s*$" }
+      ]
+    },
+    "region": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["x", "y", "width", "height"],
+          "properties": {
+            "x": { "type": "integer", "minimum": 0 },
+            "y": { "type": "integer", "minimum": 0 },
+            "width": { "type": "integer", "minimum": 1 },
+            "height": { "type": "integer", "minimum": 1 }
+          },
+          "additionalProperties": false
+        },
+        { "type": "string" }
+      ]
+    },
+    "step": {
+      "type": "object",
+      "required": ["action"],
+      "properties": {
+        "action": {
+          "type": "string",
+          "enum": [
+            "windows",
+            "focus",
+            "launch",
+            "close",
+            "minimize",
+            "maximize",
+            "restore",
+            "window-move",
+            "window-resize",
+            "cursor",
+            "move",
+            "hover",
+            "click",
+            "dblclick",
+            "rightclick",
+            "mousedown",
+            "mouseup",
+            "drag",
+            "scroll",
+            "type",
+            "key",
+            "keydown",
+            "keyup",
+            "clipboard",
+            "paste",
+            "wait",
+            "wait-for"
+          ]
+        },
+        "dryRun": { "type": "boolean" },
+        "delayBeforeMs": { "$ref": "#/$defs/delay" },
+        "delayAfterMs": { "$ref": "#/$defs/delay" },
+        "delayMs": { "$ref": "#/$defs/delay" },
+        "expectProcess": { "type": "string" },
+        "expectTitle": { "type": "string" },
+        "expectClass": { "type": "string" },
+        "expectHwnd": { "$ref": "#/$defs/hwnd" },
+        "process": { "type": "string" },
+        "title": { "type": "string" },
+        "class": { "type": "string" },
+        "className": { "type": "string" },
+        "hwnd": { "$ref": "#/$defs/hwnd" },
+        "all": { "type": "boolean" },
+        "includeAll": { "type": "boolean" },
+        "timeout": { "type": "integer", "minimum": 0, "maximum": 600000 },
+        "poll": { "type": "integer", "minimum": 10, "maximum": 10000 },
+        "target": { "type": "string" },
+        "args": { "oneOf": [{ "type": "string" }, { "type": "array", "items": { "type": "string" } }] },
+        "cwd": { "type": "string" },
+        "waitProcess": { "type": "string" },
+        "waitTitle": { "type": "string" },
+        "x": { "type": "integer" },
+        "y": { "type": "integer" },
+        "width": { "type": "integer", "minimum": 1 },
+        "height": { "type": "integer", "minimum": 1 },
+        "durationMs": { "type": "integer", "minimum": 0, "maximum": 60000 },
+        "button": { "type": "string", "enum": ["left", "right", "middle"] },
+        "count": { "type": "integer", "minimum": 1, "maximum": 20 },
+        "modifiers": {
+          "oneOf": [
+            { "type": "string" },
+            { "type": "array", "items": { "type": "string" } }
+          ]
+        },
+        "holdMs": { "type": "integer", "minimum": 0, "maximum": 5000 },
+        "from": { "$ref": "#/$defs/point" },
+        "to": { "$ref": "#/$defs/point" },
+        "x1": { "type": "integer" },
+        "y1": { "type": "integer" },
+        "x2": { "type": "integer" },
+        "y2": { "type": "integer" },
+        "delta": { "type": "integer", "minimum": -100, "maximum": 100 },
+        "horizontal": { "type": "boolean" },
+        "text": { "type": "string" },
+        "textFile": { "type": "string" },
+        "file": { "type": "string" },
+        "base64": { "type": "string" },
+        "intervalMs": { "type": "integer", "minimum": 0, "maximum": 2000 },
+        "keys": { "type": "string" },
+        "repeat": { "type": "integer", "minimum": 1, "maximum": 50 },
+        "operation": { "type": "string" },
+        "clear": { "type": "boolean" },
+        "setText": { "type": "string" },
+        "setFile": { "type": "string" },
+        "setFiles": { "type": "array", "items": { "type": "string" } },
+        "files": { "type": "array", "items": { "type": "string" } },
+        "ms": { "type": "integer", "minimum": 0, "maximum": 120000 },
+        "elementLabel": { "type": "string" },
+        "gone": { "type": "boolean" },
+        "screen": { "oneOf": [{ "type": "string" }, { "type": "integer", "minimum": 0 }] },
+        "region": { "$ref": "#/$defs/region" },
+        "language": { "type": "string" },
+        "model": { "type": "string" },
+        "backend": { "type": "string", "enum": ["auto", "cpu", "directml"] },
+        "inputSize": { "type": "integer", "minimum": 320, "maximum": 1280 },
+        "confidence": { "type": "number", "minimum": 0.01, "maximum": 0.99 },
+        "iou": { "type": "number", "minimum": 0.05, "maximum": 0.95 },
+        "maxDetections": { "type": "integer", "minimum": 1, "maximum": 300 }
+      },
+      "additionalProperties": true
+    }
+  }
+}
