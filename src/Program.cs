@@ -26,7 +26,7 @@ internal static class Program
         private static readonly HashSet<string> Flags = new(StringComparer.OrdinalIgnoreCase)
         {
             "--help", "-h", "--version", "-V", "--compact", "--ocr", "--elements", "--no-fusion", "--no-cache", "--fullscreen",
-            "--dry-run", "--stdin", "--files", "--horizontal", "--gone", "--get", "--clear", "--all", "--set-files",
+            "--dry-run", "--stdin",
         };
 
         public Dictionary<string, string?> Options { get; } = new(StringComparer.OrdinalIgnoreCase);
@@ -424,80 +424,271 @@ internal static class Program
             .ConfigureAwait(false);
     }
 
-    private static async Task<int> RunGuiAsync(ParsedArgs args)
+    private sealed record DelayRange(int MinMs, int MaxMs)
     {
-        string? action = args.Get("--action");
-        if (action is not null)
+        public int Next()
         {
-            args.Options.Remove("--action");
+            return MinMs >= MaxMs ? MinMs : Random.Shared.Next(MinMs, MaxMs + 1);
         }
-        else if (args.Positionals.Count > 0)
+    }
+
+    private readonly struct StepArgs
+    {
+        private readonly JsonElement _element;
+        private readonly string _context;
+
+        public StepArgs(JsonElement element, string context)
         {
-            action = args.Positionals[0];
-            args.Positionals.RemoveAt(0);
-        }
-        else
-        {
-            throw new CliUsageException("gui 需要动作参数，例如 lingo-cli gui windows 或 gui click --x 100 --y 200。");
+            _element = element;
+            _context = context;
         }
 
-        action = action.Trim().ToLowerInvariant();
-        switch (action)
+        public JsonElement Raw => _element;
+        public string Context => _context;
+
+        public bool TryGetValue(out JsonElement value, params string[] names)
         {
-            case "windows":
-                return GuiWindows(args);
-            case "focus":
-                return GuiFocus(args);
-            case "launch":
-                return GuiLaunch(args);
-            case "close":
-            case "minimize":
-            case "maximize":
-            case "restore":
-                return GuiWindowOp(args, action);
-            case "window-move":
-                return GuiWindowMove(args);
-            case "window-resize":
-                return GuiWindowResize(args);
-            case "cursor":
-                return GuiCursor(args);
-            case "move":
-                return GuiMove(args);
-            case "hover":
-                return GuiHover(args);
-            case "click":
-                return GuiClick(args, "click", null, null);
-            case "dblclick":
-                return GuiClick(args, "dblclick", 2, null);
-            case "rightclick":
-                return GuiClick(args, "rightclick", 1, "right");
-            case "mousedown":
-                return GuiMouseButton(args, down: true);
-            case "mouseup":
-                return GuiMouseButton(args, down: false);
-            case "drag":
-                return GuiDrag(args);
-            case "scroll":
-                return GuiScroll(args);
-            case "type":
-                return GuiType(args);
-            case "key":
-                return GuiKey(args);
-            case "keydown":
-                return GuiKeyDownUp(args, down: true);
-            case "keyup":
-                return GuiKeyDownUp(args, down: false);
-            case "clipboard":
-                return GuiClipboard(args);
-            case "paste":
-                return GuiPaste(args);
-            case "wait":
-                return GuiWait(args);
-            case "wait-for":
-                return await GuiWaitForAsync(args).ConfigureAwait(false);
-            default:
-                throw new CliUsageException($"未知 gui 动作：{action}");
+            if (_element.ValueKind == JsonValueKind.Object)
+            {
+                foreach (string name in names)
+                {
+                    if (_element.TryGetProperty(name, out value))
+                    {
+                        return true;
+                    }
+
+                    foreach (JsonProperty property in _element.EnumerateObject())
+                    {
+                        if (string.Equals(property.Name, name, StringComparison.OrdinalIgnoreCase))
+                        {
+                            value = property.Value;
+                            return true;
+                        }
+                    }
+                }
+            }
+
+            value = default;
+            return false;
         }
+
+        public bool Has(params string[] names)
+        {
+            return TryGetValue(out _, names);
+        }
+
+        public string? GetString(params string[] names)
+        {
+            if (!TryGetValue(out JsonElement value, names) || value.ValueKind == JsonValueKind.Null)
+            {
+                return null;
+            }
+
+            if (value.ValueKind != JsonValueKind.String)
+            {
+                throw new CliUsageException($"{_context}: 参数 {names[0]} 必须是字符串。");
+            }
+
+            return value.GetString();
+        }
+
+        public string RequireString(string name)
+        {
+            string? value = GetString(name);
+            if (string.IsNullOrWhiteSpace(value))
+            {
+                throw new CliUsageException($"{_context}: 缺少字符串参数 {name}。");
+            }
+
+            return value;
+        }
+
+        public bool GetBool(string name, bool defaultValue = false)
+        {
+            if (!TryGetValue(out JsonElement value, name) || value.ValueKind == JsonValueKind.Null)
+            {
+                return defaultValue;
+            }
+
+            if (value.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+            {
+                throw new CliUsageException($"{_context}: 参数 {name} 必须是 true 或 false。");
+            }
+
+            return value.GetBoolean();
+        }
+
+        public int? GetInt(string name, int min, int max)
+        {
+            if (!TryGetValue(out JsonElement value, name) || value.ValueKind == JsonValueKind.Null)
+            {
+                return null;
+            }
+
+            int parsed = ReadIntElement(value, $"{_context}.{name}");
+            if (parsed < min || parsed > max)
+            {
+                throw new CliUsageException($"{_context}: 参数 {name} 必须在 {min}-{max} 之间。");
+            }
+
+            return parsed;
+        }
+
+        public int RequireInt(string name, int min, int max)
+        {
+            return GetInt(name, min, max) ?? throw new CliUsageException($"{_context}: 缺少整数参数 {name}。");
+        }
+
+        public double? GetDouble(string name, double min, double max)
+        {
+            if (!TryGetValue(out JsonElement value, name) || value.ValueKind == JsonValueKind.Null)
+            {
+                return null;
+            }
+
+            if (value.ValueKind != JsonValueKind.Number || !value.TryGetDouble(out double parsed) ||
+                double.IsNaN(parsed) || double.IsInfinity(parsed))
+            {
+                throw new CliUsageException($"{_context}: 参数 {name} 必须是数值。");
+            }
+
+            if (parsed < min || parsed > max)
+            {
+                throw new CliUsageException($"{_context}: 参数 {name} 必须在 {min}-{max} 之间。");
+            }
+
+            return parsed;
+        }
+
+        public List<string> GetStringArray(string name)
+        {
+            if (!TryGetValue(out JsonElement value, name) || value.ValueKind == JsonValueKind.Null)
+            {
+                return new List<string>();
+            }
+
+            if (value.ValueKind != JsonValueKind.Array)
+            {
+                throw new CliUsageException($"{_context}: 参数 {name} 必须是字符串数组。");
+            }
+
+            var result = new List<string>();
+            foreach (JsonElement item in value.EnumerateArray())
+            {
+                if (item.ValueKind != JsonValueKind.String)
+                {
+                    throw new CliUsageException($"{_context}: 参数 {name} 的元素必须是字符串。");
+                }
+
+                string? text = item.GetString();
+                if (!string.IsNullOrWhiteSpace(text))
+                {
+                    result.Add(text);
+                }
+            }
+
+            return result;
+        }
+
+        public string? GetModifiers()
+        {
+            if (!TryGetValue(out JsonElement value, "modifiers") || value.ValueKind == JsonValueKind.Null)
+            {
+                return null;
+            }
+
+            if (value.ValueKind == JsonValueKind.String)
+            {
+                return value.GetString();
+            }
+
+            if (value.ValueKind == JsonValueKind.Array)
+            {
+                var parts = new List<string>();
+                foreach (JsonElement item in value.EnumerateArray())
+                {
+                    if (item.ValueKind != JsonValueKind.String)
+                    {
+                        throw new CliUsageException($"{_context}: modifiers 数组元素必须是字符串。");
+                    }
+
+                    parts.Add(item.GetString() ?? string.Empty);
+                }
+
+                return string.Join(",", parts);
+            }
+
+            throw new CliUsageException($"{_context}: modifiers 必须是字符串或字符串数组。");
+        }
+
+        public long? GetHwnd(string name)
+        {
+            if (!TryGetValue(out JsonElement value, name) || value.ValueKind == JsonValueKind.Null)
+            {
+                return null;
+            }
+
+            if (value.ValueKind == JsonValueKind.Number && value.TryGetInt64(out long numeric))
+            {
+                return numeric;
+            }
+
+            if (value.ValueKind == JsonValueKind.String)
+            {
+                return ParseOptionalHwnd(value.GetString());
+            }
+
+            throw new CliUsageException($"{_context}: 参数 {name} 必须是窗口句柄。");
+        }
+
+        public DelayRange? GetDelay(params string[] names)
+        {
+            if (!TryGetValue(out JsonElement value, names) || value.ValueKind == JsonValueKind.Null)
+            {
+                return null;
+            }
+
+            return ParseDelayRange(value, $"{_context}.{names[0]}");
+        }
+    }
+
+    private static int ReadIntElement(JsonElement value, string context)
+    {
+        if (value.ValueKind != JsonValueKind.Number || !value.TryGetInt32(out int parsed))
+        {
+            throw new CliUsageException($"{context} 必须是整数。");
+        }
+
+        return parsed;
+    }
+
+    private static DelayRange ParseDelayRange(JsonElement value, string context)
+    {
+        if (value.ValueKind == JsonValueKind.Number)
+        {
+            int ms = ReadIntElement(value, context);
+            if (ms < 0 || ms > 120000)
+            {
+                throw new CliUsageException($"{context} 必须在 0-120000 毫秒之间。");
+            }
+
+            return new DelayRange(ms, ms);
+        }
+
+        if (value.ValueKind == JsonValueKind.Object)
+        {
+            var delayArgs = new StepArgs(value, context);
+            int min = delayArgs.RequireInt("min", 0, 120000);
+            int max = delayArgs.RequireInt("max", 0, 120000);
+            if (max < min)
+            {
+                throw new CliUsageException($"{context}: max 不能小于 min。");
+            }
+
+            return new DelayRange(min, max);
+        }
+
+        throw new CliUsageException($"{context} 必须是毫秒整数或 {{\"min\":..,\"max\":..}} 对象。");
     }
 
     private static JsonObject WindowToNode(WindowMatchInfo info)
@@ -530,7 +721,7 @@ internal static class Program
         {
             if (!long.TryParse(value[2..], NumberStyles.HexNumber, CultureInfo.InvariantCulture, out long hex))
             {
-                throw new CliUsageException("参数 --hwnd 必须是窗口句柄。");
+                throw new CliUsageException($"窗口句柄无效：{raw}");
             }
 
             return hex;
@@ -538,33 +729,303 @@ internal static class Program
 
         if (!long.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out long dec))
         {
-            throw new CliUsageException("参数 --hwnd 必须是窗口句柄。");
+            throw new CliUsageException($"窗口句柄无效：{raw}");
         }
 
         return dec;
     }
 
-    private static bool HasWindowSelector(ParsedArgs args, out string? process, out string? title, out string? cls, out long? hwnd)
+    private static async Task<int> RunGuiAsync(ParsedArgs args)
     {
-        process = args.Get("--process");
-        title = args.Get("--title");
-        cls = args.Get("--class");
-        hwnd = ParseOptionalHwnd(args.Get("--hwnd"));
+        args.EnsureOnly("--file", "-f", "--json", "--stdin", "--dry-run", "--compact", "-o", "--output");
+        string? jsonArgument = args.Get("--json");
+        string? fileOption = args.GetAny("--file", "-f");
+        bool stdin = args.Flag("--stdin");
+        if (args.Positionals.Count > 0)
+        {
+            if (args.Positionals.Count == 1 && jsonArgument is null && fileOption is null && !stdin)
+            {
+                fileOption = args.Positionals[0];
+            }
+            else
+            {
+                throw new CliUsageException($"gui 只接受一个 JSON 输入源（--json、--file 或 --stdin）：{args.Positionals[0]}");
+            }
+        }
+
+        int sourceCount = (jsonArgument is null ? 0 : 1) + (fileOption is null ? 0 : 1) + (stdin ? 1 : 0);
+        if (sourceCount != 1)
+        {
+            throw new CliUsageException("gui 需要且只能指定一种 JSON 输入方式：--json <JSON>、--file/-f <文件> 或 --stdin。");
+        }
+
+        string jsonText;
+        if (stdin)
+        {
+            jsonText = Console.In.ReadToEnd();
+        }
+        else if (fileOption is not null)
+        {
+            string fullPath = Path.GetFullPath(fileOption.Trim().Trim('"'));
+            if (!File.Exists(fullPath))
+            {
+                throw new FileNotFoundException($"JSON 文件不存在：{fullPath}", fullPath);
+            }
+
+            jsonText = File.ReadAllText(fullPath, Encoding.UTF8);
+        }
+        else
+        {
+            jsonText = jsonArgument ?? string.Empty;
+        }
+
+        if (string.IsNullOrWhiteSpace(jsonText))
+        {
+            throw new CliUsageException("GUI JSON 内容不能为空。");
+        }
+
+        JsonDocument document;
+        try
+        {
+            document = JsonDocument.Parse(jsonText, new JsonDocumentOptions
+            {
+                AllowTrailingCommas = true,
+                CommentHandling = JsonCommentHandling.Skip,
+            });
+        }
+        catch (JsonException ex)
+        {
+            throw new CliUsageException($"GUI JSON 解析失败：{ex.Message}");
+        }
+
+        using (document)
+        {
+            JsonElement root = document.RootElement;
+            if (root.ValueKind != JsonValueKind.Object)
+            {
+                throw new CliUsageException("GUI JSON 顶层必须是对象。");
+            }
+
+            var rootArgs = new StepArgs(root, "GUI JSON");
+            if (!rootArgs.TryGetValue(out JsonElement stepsElement, "steps"))
+            {
+                throw new CliUsageException("GUI JSON 缺少 steps 动作数组。");
+            }
+
+            if (stepsElement.ValueKind != JsonValueKind.Array)
+            {
+                throw new CliUsageException("GUI JSON 的 steps 必须是数组。");
+            }
+
+            int totalSteps = stepsElement.GetArrayLength();
+            if (totalSteps == 0)
+            {
+                throw new CliUsageException("GUI JSON 的 steps 不能为空数组。");
+            }
+
+            if (totalSteps > 1000)
+            {
+                throw new CliUsageException("GUI JSON 的动作链最多支持 1000 步。");
+            }
+
+            bool stopOnError = rootArgs.GetBool("stopOnError", true);
+            DelayRange? defaultDelayBetween = rootArgs.GetDelay("delayBetweenMs", "defaultDelayMs");
+            bool globalDryRun = args.Flag("--dry-run");
+            var stepResults = new JsonArray();
+            bool allOk = true;
+            int completed = 0;
+            int index = 0;
+            long chainStarted = Environment.TickCount64;
+
+            foreach (JsonElement stepElement in stepsElement.EnumerateArray())
+            {
+                index++;
+                string context = $"steps[{index - 1}]";
+                if (stepElement.ValueKind != JsonValueKind.Object)
+                {
+                    throw new CliUsageException($"{context} 必须是对象。");
+                }
+
+                var step = new StepArgs(stepElement, context);
+                string action = step.RequireString("action").Trim().ToLowerInvariant().Replace('_', '-');
+                if (action == "waitfor")
+                {
+                    action = "wait-for";
+                }
+
+                DelayRange? beforeRange = step.GetDelay("delayBeforeMs");
+                DelayRange? afterRange = step.GetDelay("delayAfterMs", "delayMs");
+                if (afterRange is null && index < totalSteps)
+                {
+                    afterRange = defaultDelayBetween;
+                }
+
+                bool stepDryRun = globalDryRun || step.GetBool("dryRun", false);
+                int delayBefore = beforeRange?.Next() ?? 0;
+                int delayAfter = afterRange?.Next() ?? 0;
+                long stepStarted = Environment.TickCount64;
+                bool ok = true;
+                string? error = null;
+                JsonObject detail = new();
+                try
+                {
+                    if (!stepDryRun && delayBefore > 0)
+                    {
+                        Thread.Sleep(delayBefore);
+                    }
+
+                    detail = await ExecuteGuiStepAsync(action, step, stepDryRun).ConfigureAwait(false);
+                }
+                catch (Exception ex) when (ex is CliUsageException or LingoException or OcrException or ElementDetectionException)
+                {
+                    ok = false;
+                    error = ex.Message;
+                }
+
+                if (ok && !stepDryRun && delayAfter > 0)
+                {
+                    Thread.Sleep(delayAfter);
+                }
+
+                long elapsedMs = Environment.TickCount64 - stepStarted;
+                var resultNode = new JsonObject
+                {
+                    ["index"] = index,
+                    ["action"] = action,
+                    ["ok"] = ok,
+                    ["dryRun"] = stepDryRun,
+                    ["delayBeforeMs"] = delayBefore,
+                    ["delayAfterMs"] = delayAfter,
+                    ["elapsedMs"] = elapsedMs,
+                };
+                foreach (KeyValuePair<string, JsonNode?> pair in detail)
+                {
+                    if (pair.Key is not ("ok" or "action"))
+                    {
+                        resultNode[pair.Key] = pair.Value?.DeepClone();
+                    }
+                }
+
+                if (!ok)
+                {
+                    resultNode["error"] = error ?? "未知错误";
+                    allOk = false;
+                }
+                else
+                {
+                    completed++;
+                }
+
+                stepResults.Add(resultNode);
+                if (!ok && stopOnError)
+                {
+                    break;
+                }
+            }
+
+            var final = new JsonObject
+            {
+                ["ok"] = allOk,
+                ["action"] = "chain",
+                ["dryRun"] = globalDryRun,
+                ["stepCount"] = totalSteps,
+                ["completed"] = completed,
+                ["failed"] = stepResults.Count - completed,
+                ["stoppedEarly"] = stepResults.Count < totalSteps,
+                ["elapsedMs"] = Environment.TickCount64 - chainStarted,
+                ["steps"] = stepResults,
+            };
+            WriteNode(final, args, null);
+            return allOk ? 0 : 1;
+        }
+    }
+
+    private static async Task<JsonObject> ExecuteGuiStepAsync(string action, StepArgs step, bool dryRun)
+    {
+        switch (action)
+        {
+            case "windows":
+                return GuiStepWindows(step);
+            case "focus":
+                return GuiStepFocus(step, dryRun);
+            case "launch":
+                return GuiStepLaunch(step);
+            case "close":
+            case "minimize":
+            case "maximize":
+            case "restore":
+                return GuiStepWindowOp(step, action, dryRun);
+            case "window-move":
+                return GuiStepWindowMove(step, dryRun);
+            case "window-resize":
+                return GuiStepWindowResize(step, dryRun);
+            case "cursor":
+                return GuiStepCursor(step, dryRun);
+            case "move":
+                return GuiStepMove(step, dryRun);
+            case "hover":
+                return GuiStepHover(step, dryRun);
+            case "click":
+                return GuiStepClick(step, "click", null, null, dryRun);
+            case "dblclick":
+                return GuiStepClick(step, "dblclick", 2, null, dryRun);
+            case "rightclick":
+                return GuiStepClick(step, "rightclick", null, "right", dryRun);
+            case "mousedown":
+                return GuiStepMouseButton(step, true, dryRun);
+            case "mouseup":
+                return GuiStepMouseButton(step, false, dryRun);
+            case "drag":
+                return GuiStepDrag(step, dryRun);
+            case "scroll":
+                return GuiStepScroll(step, dryRun);
+            case "type":
+                return GuiStepType(step, dryRun);
+            case "key":
+                return GuiStepKey(step, dryRun);
+            case "keydown":
+            case "keyup":
+                return GuiStepKeyDownUp(step, action == "keydown", dryRun);
+            case "clipboard":
+                return GuiStepClipboard(step, dryRun);
+            case "paste":
+                return GuiStepPaste(step, dryRun);
+            case "wait":
+                return GuiStepWait(step, dryRun);
+            case "wait-for":
+                return await GuiStepWaitForAsync(step, dryRun).ConfigureAwait(false);
+            default:
+                throw new CliUsageException($"{step.Context}: 未知动作 '{action}'。");
+        }
+    }
+
+    private static (string? Process, string? Title, string? Class, long? Hwnd) GetWindowSelector(StepArgs step)
+    {
+        return (
+            step.GetString("process"),
+            step.GetString("title"),
+            step.GetString("class", "className"),
+            step.GetHwnd("hwnd"));
+    }
+
+    private static bool HasWindowSelector(StepArgs step, out string? process, out string? title, out string? cls, out long? hwnd)
+    {
+        (process, title, cls, hwnd) = GetWindowSelector(step);
         return !string.IsNullOrWhiteSpace(process) || !string.IsNullOrWhiteSpace(title) ||
             !string.IsNullOrWhiteSpace(cls) || hwnd.HasValue;
     }
 
-    private static WindowMatchInfo WaitForWindowInfo(ParsedArgs args, int defaultTimeoutMs)
+    private static WindowMatchInfo WaitForWindowInfo(StepArgs step, int defaultTimeoutMs)
     {
-        HasWindowSelector(args, out string? process, out string? title, out string? cls, out long? hwnd);
+        HasWindowSelector(step, out string? process, out string? title, out string? cls, out long? hwnd);
         if (string.IsNullOrWhiteSpace(process) && string.IsNullOrWhiteSpace(title) &&
             string.IsNullOrWhiteSpace(cls) && !hwnd.HasValue)
         {
-            throw new CliUsageException("需要 --process、--title、--class 或 --hwnd 指定窗口。");
+            throw new CliUsageException($"{step.Context}: 需要 process、title、class 或 hwnd 指定窗口。");
         }
 
-        int timeout = ParseOptionalInt(args, "--timeout", 0, 600000) ?? defaultTimeoutMs;
-        int poll = ParseOptionalInt(args, "--poll", 10, 5000) ?? 100;
+        int timeout = step.GetInt("timeout", 0, 600000) ?? defaultTimeoutMs;
+        int poll = step.GetInt("poll", 10, 5000) ?? 100;
         long started = Environment.TickCount64;
         while (true)
         {
@@ -586,129 +1047,68 @@ internal static class Program
         throw new LingoException("未找到匹配的窗口。");
     }
 
-    private static (int X, int Y) ParsePairOption(string raw, string name)
+    private static JsonObject GuiStepWindows(StepArgs step)
     {
-        string[] parts = raw.Split(',', StringSplitOptions.TrimEntries);
-        if (parts.Length != 2)
-        {
-            throw new CliUsageException($"参数 {name} 需要 x,y 两个整数。");
-        }
-
-        return (ParseIntText(parts[0], name), ParseIntText(parts[1], name));
-    }
-
-    private static (int X, int Y) ParsePointArgs(ParsedArgs args, bool allowCurrent, out bool fromCursor)
-    {
-        fromCursor = false;
-        string? xRaw = args.Get("--x");
-        string? yRaw = args.Get("--y");
-        if (xRaw is not null || yRaw is not null)
-        {
-            if (xRaw is null || yRaw is null)
-            {
-                throw new CliUsageException("需要同时提供 --x 和 --y。");
-            }
-
-            if (args.Positionals.Count > 0)
-            {
-                throw new CliUsageException($"使用 --x/--y 时不能再指定位置参数：{args.Positionals[0]}");
-            }
-
-            return (ParseIntText(xRaw, "--x"), ParseIntText(yRaw, "--y"));
-        }
-
-        if (args.Positionals.Count == 2)
-        {
-            return (ParseIntText(args.Positionals[0], "x"), ParseIntText(args.Positionals[1], "y"));
-        }
-
-        if (args.Positionals.Count == 0 && allowCurrent)
-        {
-            var point = InputAutomationService.GetCursorPosition();
-            fromCursor = true;
-            return (point.X, point.Y);
-        }
-
-        throw new CliUsageException("需要坐标 --x <x> --y <y>，或两个位置参数 <x> <y>。");
-    }
-
-    private static int GuiWindows(ParsedArgs args)
-    {
-        args.EnsureOnly("--process", "--title", "--class", "--all", "--compact", "-o", "--output");
-        if (args.Positionals.Count > 0)
-        {
-            throw new CliUsageException($"windows 不接受位置参数：{args.Positionals[0]}");
-        }
-
         IReadOnlyList<WindowMatchInfo> rows = InputAutomationService.ListWindows(
-            args.Get("--process"), args.Get("--title"), args.Get("--class"), args.Flag("--all"));
-        var node = new JsonObject
+            step.GetString("process"),
+            step.GetString("title"),
+            step.GetString("class", "className"),
+            step.GetBool("all") || step.GetBool("includeAll"));
+        return new JsonObject
         {
-            ["ok"] = true,
-            ["action"] = "windows",
             ["count"] = rows.Count,
             ["windows"] = new JsonArray(rows.Select(row => (JsonNode?)WindowToNode(row)).ToArray()),
         };
-        WriteNode(node, args, null);
-        return 0;
     }
 
-    private static int GuiFocus(ParsedArgs args)
+    private static JsonObject GuiStepFocus(StepArgs step, bool dryRun)
     {
-        args.EnsureOnly("--process", "--title", "--class", "--hwnd", "--timeout", "--poll", "--compact", "-o", "--output");
-        if (args.Positionals.Count > 0)
-        {
-            throw new CliUsageException($"focus 不接受位置参数：{args.Positionals[0]}");
-        }
-
-        WindowMatchInfo found = WaitForWindowInfo(args, 0);
-        WindowMatchInfo info = InputAutomationService.FocusWindow(null, null, null, found.Hwnd);
-        if (!info.Foreground)
+        WindowMatchInfo found = WaitForWindowInfo(step, 0);
+        WindowMatchInfo info = dryRun ? found : InputAutomationService.FocusWindow(null, null, null, found.Hwnd);
+        if (!dryRun && !info.Foreground)
         {
             throw new LingoException("已找到窗口，但未能成功切换为前台窗口。");
         }
 
-        var node = new JsonObject
-        {
-            ["ok"] = true,
-            ["action"] = "focus",
-            ["window"] = WindowToNode(info),
-        };
-        WriteNode(node, args, null);
-        return 0;
+        return new JsonObject { ["window"] = WindowToNode(info) };
     }
 
-    private static int GuiLaunch(ParsedArgs args)
+    private static JsonObject GuiStepLaunch(StepArgs step)
     {
-        args.EnsureOnly("--target", "--args", "--cwd", "--wait-process", "--wait-title", "--timeout", "--poll", "--compact", "-o", "--output");
-        string? target = args.Get("--target");
-        string? extraArgs = args.Get("--args");
-        if (target is null)
+        string target = step.RequireString("target");
+        string? extraArgs = null;
+        if (step.TryGetValue(out JsonElement argsElement, "args") && argsElement.ValueKind != JsonValueKind.Null)
         {
-            if (args.Positionals.Count == 0)
+            if (argsElement.ValueKind == JsonValueKind.String)
             {
-                throw new CliUsageException("launch 需要目标程序、文件或 URL。");
+                extraArgs = argsElement.GetString();
             }
-
-            target = args.Positionals[0];
-            if (args.Positionals.Count > 1 && extraArgs is null)
+            else if (argsElement.ValueKind == JsonValueKind.Array)
             {
-                extraArgs = string.Join(" ", args.Positionals.Skip(1));
+                var parts = new List<string>();
+                foreach (JsonElement item in argsElement.EnumerateArray())
+                {
+                    parts.Add(item.ValueKind == JsonValueKind.String ? item.GetString() ?? string.Empty : item.ToString());
+                }
+
+                extraArgs = string.Join(" ", parts);
+            }
+            else
+            {
+                throw new CliUsageException($"{step.Context}: args 必须是字符串或数组。");
             }
         }
-        else if (args.Positionals.Count > 0)
-        {
-            throw new CliUsageException($"使用 --target 时不能再指定位置参数：{args.Positionals[0]}");
-        }
 
-        int? pid = InputAutomationService.Launch(target, extraArgs, args.Get("--cwd"));
+        int? pid = InputAutomationService.Launch(target, extraArgs, step.GetString("cwd"));
         WindowMatchInfo? window = null;
-        string? waitProcess = args.Get("--wait-process");
-        string? waitTitle = args.Get("--wait-title");
+        string? waitProcess = step.GetString("waitProcess");
+        string? waitTitle = step.GetString("waitTitle");
         if (!string.IsNullOrWhiteSpace(waitProcess) || !string.IsNullOrWhiteSpace(waitTitle))
         {
-            int timeout = ParseOptionalInt(args, "--timeout", 0, 600000) ?? 5000;
-            int poll = ParseOptionalInt(args, "--poll", 10, 5000) ?? 100;
+            var waitArgs = new StepArgs(step.Raw, step.Context);
+            _ = waitArgs;
+            int timeout = step.GetInt("timeout", 0, 600000) ?? 5000;
+            int poll = step.GetInt("poll", 10, 5000) ?? 100;
             long started = Environment.TickCount64;
             while (true)
             {
@@ -728,28 +1128,17 @@ internal static class Program
             }
         }
 
-        var node = new JsonObject
+        return new JsonObject
         {
-            ["ok"] = true,
-            ["action"] = "launch",
             ["target"] = target,
             ["pid"] = pid,
             ["window"] = window is null ? null : WindowToNode(window),
         };
-        WriteNode(node, args, null);
-        return 0;
     }
 
-    private static int GuiWindowOp(ParsedArgs args, string operation)
+    private static JsonObject GuiStepWindowOp(StepArgs step, string operation, bool dryRun)
     {
-        args.EnsureOnly("--process", "--title", "--class", "--hwnd", "--timeout", "--poll", "--dry-run", "--compact", "-o", "--output");
-        if (args.Positionals.Count > 0)
-        {
-            throw new CliUsageException($"{operation} 不接受位置参数：{args.Positionals[0]}");
-        }
-
-        WindowMatchInfo info = WaitForWindowInfo(args, 0);
-        bool dryRun = args.Flag("--dry-run");
+        WindowMatchInfo info = WaitForWindowInfo(step, 0);
         if (!dryRun)
         {
             if (operation == "close")
@@ -762,165 +1151,128 @@ internal static class Program
             }
         }
 
-        var node = new JsonObject
-        {
-            ["ok"] = true,
-            ["action"] = operation,
-            ["dryRun"] = dryRun,
-            ["window"] = WindowToNode(info),
-        };
-        WriteNode(node, args, null);
-        return 0;
+        return new JsonObject { ["window"] = WindowToNode(info) };
     }
 
-    private static int GuiWindowMove(ParsedArgs args)
+    private static JsonObject GuiStepWindowMove(StepArgs step, bool dryRun)
     {
-        args.EnsureOnly("--process", "--title", "--class", "--hwnd", "--timeout", "--poll", "--x", "--y", "--dry-run", "--compact", "-o", "--output");
-        WindowMatchInfo info = WaitForWindowInfo(args, 0);
-        int x = ParseOptionalInt(args, "--x", -100000, 100000) ?? throw new CliUsageException("window-move 需要 --x。");
-        int y = ParseOptionalInt(args, "--y", -100000, 100000) ?? throw new CliUsageException("window-move 需要 --y。");
-        bool dryRun = args.Flag("--dry-run");
+        WindowMatchInfo info = WaitForWindowInfo(step, 0);
+        int x = step.RequireInt("x", -100000, 100000);
+        int y = step.RequireInt("y", -100000, 100000);
         if (!dryRun)
         {
             InputAutomationService.MoveWindow(info.Hwnd, x, y);
             info = InputAutomationService.FindWindow(null, null, null, info.Hwnd) ?? info;
         }
 
-        var node = new JsonObject
+        return new JsonObject
         {
-            ["ok"] = true,
-            ["action"] = "window-move",
-            ["dryRun"] = dryRun,
             ["x"] = x,
             ["y"] = y,
             ["window"] = WindowToNode(info),
         };
-        WriteNode(node, args, null);
-        return 0;
     }
 
-    private static int GuiWindowResize(ParsedArgs args)
+    private static JsonObject GuiStepWindowResize(StepArgs step, bool dryRun)
     {
-        args.EnsureOnly("--process", "--title", "--class", "--hwnd", "--timeout", "--poll", "--width", "--height", "--dry-run", "--compact", "-o", "--output");
-        WindowMatchInfo info = WaitForWindowInfo(args, 0);
-        int width = ParseOptionalInt(args, "--width", 1, 20000) ?? throw new CliUsageException("window-resize 需要 --width。");
-        int height = ParseOptionalInt(args, "--height", 1, 20000) ?? throw new CliUsageException("window-resize 需要 --height。");
-        bool dryRun = args.Flag("--dry-run");
+        WindowMatchInfo info = WaitForWindowInfo(step, 0);
+        int width = step.RequireInt("width", 1, 20000);
+        int height = step.RequireInt("height", 1, 20000);
         if (!dryRun)
         {
             InputAutomationService.ResizeWindow(info.Hwnd, width, height);
             info = InputAutomationService.FindWindow(null, null, null, info.Hwnd) ?? info;
         }
 
-        var node = new JsonObject
+        return new JsonObject
         {
-            ["ok"] = true,
-            ["action"] = "window-resize",
-            ["dryRun"] = dryRun,
             ["width"] = width,
             ["height"] = height,
             ["window"] = WindowToNode(info),
         };
-        WriteNode(node, args, null);
-        return 0;
     }
 
-    private static int GuiCursor(ParsedArgs args)
+    private static JsonObject GuiStepCursor(StepArgs step, bool dryRun)
     {
-        args.EnsureOnly("--x", "--y", "--compact", "-o", "--output");
-        string? xRaw = args.Get("--x");
-        string? yRaw = args.Get("--y");
-        if (xRaw is not null || yRaw is not null)
+        int? x = step.GetInt("x", -100000, 100000);
+        int? y = step.GetInt("y", -100000, 100000);
+        if (x.HasValue != y.HasValue)
         {
-            if (xRaw is null || yRaw is null)
-            {
-                throw new CliUsageException("cursor 需要同时提供 --x 和 --y。");
-            }
+            throw new CliUsageException($"{step.Context}: x 和 y 必须同时提供。");
+        }
 
-            InputAutomationService.MoveMouse(ParseIntText(xRaw, "--x"), ParseIntText(yRaw, "--y"));
+        if (x.HasValue && !dryRun)
+        {
+            InputAutomationService.MoveMouse(x.Value, y!.Value);
+        }
+
+        if (x.HasValue && dryRun)
+        {
+            return new JsonObject { ["x"] = x.Value, ["y"] = y!.Value };
         }
 
         var point = InputAutomationService.GetCursorPosition();
-        var node = new JsonObject
-        {
-            ["ok"] = true,
-            ["action"] = "cursor",
-            ["x"] = point.X,
-            ["y"] = point.Y,
-        };
-        WriteNode(node, args, null);
-        return 0;
+        return new JsonObject { ["x"] = point.X, ["y"] = point.Y };
     }
 
-    private static int GuiMove(ParsedArgs args)
+    private static JsonObject GuiStepMove(StepArgs step, bool dryRun)
     {
-        args.EnsureOnly("--x", "--y", "--dry-run", "--compact", "-o", "--output");
-        (int x, int y) = ParsePointArgs(args, allowCurrent: false, out _);
-        bool dryRun = args.Flag("--dry-run");
+        int x = step.RequireInt("x", -100000, 100000);
+        int y = step.RequireInt("y", -100000, 100000);
         if (!dryRun)
         {
             InputAutomationService.MoveMouse(x, y);
         }
 
-        var node = new JsonObject
-        {
-            ["ok"] = true,
-            ["action"] = "move",
-            ["x"] = x,
-            ["y"] = y,
-            ["dryRun"] = dryRun,
-        };
-        WriteNode(node, args, null);
-        return 0;
+        return new JsonObject { ["x"] = x, ["y"] = y };
     }
 
-    private static int GuiHover(ParsedArgs args)
+    private static JsonObject GuiStepHover(StepArgs step, bool dryRun)
     {
-        args.EnsureOnly("--x", "--y", "--duration-ms", "--dry-run", "--compact", "-o", "--output");
-        (int x, int y) = ParsePointArgs(args, allowCurrent: false, out _);
-        int duration = ParseOptionalInt(args, "--duration-ms", 0, 60000) ?? 500;
-        bool dryRun = args.Flag("--dry-run");
+        int x = step.RequireInt("x", -100000, 100000);
+        int y = step.RequireInt("y", -100000, 100000);
+        int duration = step.GetInt("durationMs", 0, 60000) ?? 500;
         if (!dryRun)
         {
             InputAutomationService.Hover(x, y, duration);
         }
 
-        var node = new JsonObject
-        {
-            ["ok"] = true,
-            ["action"] = "hover",
-            ["x"] = x,
-            ["y"] = y,
-            ["durationMs"] = duration,
-            ["dryRun"] = dryRun,
-        };
-        WriteNode(node, args, null);
-        return 0;
+        return new JsonObject { ["x"] = x, ["y"] = y, ["durationMs"] = duration };
     }
 
-    private static int GuiClick(ParsedArgs args, string actionName, int? forcedCount, string? forcedButton)
+    private static JsonObject GuiStepClick(StepArgs step, string actionName, int? forcedCount, string? forcedButton, bool dryRun)
     {
-        args.EnsureOnly("--x", "--y", "--button", "--count", "--modifiers", "--hold-ms", "--dry-run", "--compact", "-o", "--output");
-        (int x, int y) = ParsePointArgs(args, allowCurrent: true, out bool fromCursor);
-        string button = (forcedButton ?? args.Get("--button") ?? "left").Trim().ToLowerInvariant();
+        int? x = step.GetInt("x", -100000, 100000);
+        int? y = step.GetInt("y", -100000, 100000);
+        if (x.HasValue != y.HasValue)
+        {
+            throw new CliUsageException($"{step.Context}: x 和 y 必须同时提供。");
+        }
+
+        bool fromCursor = !x.HasValue;
+        if (!x.HasValue)
+        {
+            var point = InputAutomationService.GetCursorPosition();
+            x = point.X;
+            y = point.Y;
+        }
+
+        string button = (forcedButton ?? step.GetString("button") ?? "left").Trim().ToLowerInvariant();
         if (button is not ("left" or "right" or "middle"))
         {
-            throw new CliUsageException("参数 --button 只能是 left、right 或 middle。");
+            throw new CliUsageException($"{step.Context}: button 只能是 left、right 或 middle。");
         }
 
-        int count = forcedCount ?? ParseOptionalInt(args, "--count", 1, 20) ?? 1;
-        int holdMs = ParseOptionalInt(args, "--hold-ms", 10, 5000) ?? 50;
-        string? modifiers = args.Get("--modifiers");
-        bool dryRun = args.Flag("--dry-run");
+        int count = forcedCount ?? step.GetInt("count", 1, 20) ?? 1;
+        int holdMs = step.GetInt("holdMs", 10, 5000) ?? 50;
+        string? modifiers = step.GetModifiers();
         if (!dryRun)
         {
-            InputAutomationService.Click(x, y, button, count, modifiers, holdMs);
+            InputAutomationService.Click(x!.Value, y!.Value, button, count, modifiers, holdMs);
         }
 
-        var node = new JsonObject
+        return new JsonObject
         {
-            ["ok"] = true,
-            ["action"] = actionName,
             ["x"] = x,
             ["y"] = y,
             ["button"] = button,
@@ -928,526 +1280,314 @@ internal static class Program
             ["modifiers"] = modifiers,
             ["holdMs"] = holdMs,
             ["fromCursor"] = fromCursor,
-            ["dryRun"] = dryRun,
         };
-        WriteNode(node, args, null);
-        return 0;
     }
 
-    private static int GuiMouseButton(ParsedArgs args, bool down)
+    private static JsonObject GuiStepMouseButton(StepArgs step, bool down, bool dryRun)
     {
-        args.EnsureOnly("--x", "--y", "--button", "--dry-run", "--compact", "-o", "--output");
-        string? xRaw = args.Get("--x");
-        string? yRaw = args.Get("--y");
-        int? x = null;
-        int? y = null;
-        if (xRaw is not null || yRaw is not null)
+        int? x = step.GetInt("x", -100000, 100000);
+        int? y = step.GetInt("y", -100000, 100000);
+        if (x.HasValue != y.HasValue)
         {
-            if (xRaw is null || yRaw is null)
-            {
-                throw new CliUsageException("需要同时提供 --x 和 --y。");
-            }
-
-            x = ParseIntText(xRaw, "--x");
-            y = ParseIntText(yRaw, "--y");
-        }
-        else if (args.Positionals.Count == 2)
-        {
-            x = ParseIntText(args.Positionals[0], "x");
-            y = ParseIntText(args.Positionals[1], "y");
-        }
-        else if (args.Positionals.Count > 0)
-        {
-            throw new CliUsageException("需要坐标 --x <x> --y <y>，或两个位置参数 <x> <y>。");
+            throw new CliUsageException($"{step.Context}: x 和 y 必须同时提供。");
         }
 
-        string button = (args.Get("--button") ?? "left").Trim().ToLowerInvariant();
+        string button = (step.GetString("button") ?? "left").Trim().ToLowerInvariant();
         if (button is not ("left" or "right" or "middle"))
         {
-            throw new CliUsageException("参数 --button 只能是 left、right 或 middle。");
+            throw new CliUsageException($"{step.Context}: button 只能是 left、right 或 middle。");
         }
 
-        bool dryRun = args.Flag("--dry-run");
         if (!dryRun)
         {
             if (down) InputAutomationService.MouseDown(x, y, button);
             else InputAutomationService.MouseUp(x, y, button);
         }
 
-        var node = new JsonObject
-        {
-            ["ok"] = true,
-            ["action"] = down ? "mousedown" : "mouseup",
-            ["x"] = x,
-            ["y"] = y,
-            ["button"] = button,
-            ["dryRun"] = dryRun,
-        };
-        WriteNode(node, args, null);
-        return 0;
+        return new JsonObject { ["x"] = x, ["y"] = y, ["button"] = button };
     }
 
-    private static int GuiDrag(ParsedArgs args)
+    private static (int X, int Y) ParsePointElement(JsonElement element, string context)
     {
-        args.EnsureOnly("--from", "--to", "--x1", "--y1", "--x2", "--y2", "--button", "--modifiers", "--duration-ms", "--hold-ms", "--dry-run", "--compact", "-o", "--output");
+        if (element.ValueKind == JsonValueKind.Object)
+        {
+            var pointArgs = new StepArgs(element, context);
+            return (pointArgs.RequireInt("x", -100000, 100000), pointArgs.RequireInt("y", -100000, 100000));
+        }
+
+        if (element.ValueKind == JsonValueKind.Array && element.GetArrayLength() == 2)
+        {
+            return (
+                ReadIntElement(element[0], context),
+                ReadIntElement(element[1], context));
+        }
+
+        if (element.ValueKind == JsonValueKind.String)
+        {
+            string[] parts = (element.GetString() ?? string.Empty).Split(',', StringSplitOptions.TrimEntries);
+            if (parts.Length == 2)
+            {
+                return (ParseIntText(parts[0], context), ParseIntText(parts[1], context));
+            }
+        }
+
+        throw new CliUsageException($"{context} 必须是 {{x,y}} 对象、[x,y] 数组或 \"x,y\" 字符串。");
+    }
+
+    private static JsonObject GuiStepDrag(StepArgs step, bool dryRun)
+    {
         int fromX;
         int fromY;
         int toX;
         int toY;
-        string? fromRaw = args.Get("--from");
-        string? toRaw = args.Get("--to");
-        if (fromRaw is not null || toRaw is not null)
+        bool hasFrom = step.TryGetValue(out JsonElement fromElement, "from");
+        bool hasTo = step.TryGetValue(out JsonElement toElement, "to");
+        if (hasFrom || hasTo)
         {
-            if (fromRaw is null || toRaw is null)
+            if (!hasFrom || !hasTo)
             {
-                throw new CliUsageException("drag 需要同时提供 --from x,y 和 --to x,y。");
+                throw new CliUsageException($"{step.Context}: from 和 to 必须同时提供。");
             }
 
-            if (args.Positionals.Count > 0)
-            {
-                throw new CliUsageException($"使用 --from/--to 时不能再指定位置参数：{args.Positionals[0]}");
-            }
-
-            (fromX, fromY) = ParsePairOption(fromRaw, "--from");
-            (toX, toY) = ParsePairOption(toRaw, "--to");
+            (fromX, fromY) = ParsePointElement(fromElement, $"{step.Context}.from");
+            (toX, toY) = ParsePointElement(toElement, $"{step.Context}.to");
         }
-        else if (args.Get("--x1") is not null || args.Get("--y1") is not null || args.Get("--x2") is not null || args.Get("--y2") is not null)
+        else if (step.Has("x1") || step.Has("y1") || step.Has("x2") || step.Has("y2"))
         {
-            fromX = ParseOptionalInt(args, "--x1", -100000, 100000) ?? throw new CliUsageException("drag 需要 --x1。");
-            fromY = ParseOptionalInt(args, "--y1", -100000, 100000) ?? throw new CliUsageException("drag 需要 --y1。");
-            toX = ParseOptionalInt(args, "--x2", -100000, 100000) ?? throw new CliUsageException("drag 需要 --x2。");
-            toY = ParseOptionalInt(args, "--y2", -100000, 100000) ?? throw new CliUsageException("drag 需要 --y2。");
-        }
-        else if (args.Positionals.Count == 4)
-        {
-            fromX = ParseIntText(args.Positionals[0], "x1");
-            fromY = ParseIntText(args.Positionals[1], "y1");
-            toX = ParseIntText(args.Positionals[2], "x2");
-            toY = ParseIntText(args.Positionals[3], "y2");
+            fromX = step.RequireInt("x1", -100000, 100000);
+            fromY = step.RequireInt("y1", -100000, 100000);
+            toX = step.RequireInt("x2", -100000, 100000);
+            toY = step.RequireInt("y2", -100000, 100000);
         }
         else
         {
-            throw new CliUsageException("drag 需要 --from x,y --to x,y、--x1/--y1/--x2/--y2，或四个位置参数。");
+            throw new CliUsageException($"{step.Context}: drag 需要 from/to 或 x1/y1/x2/y2。");
         }
 
-        string button = (args.Get("--button") ?? "left").Trim().ToLowerInvariant();
+        string button = (step.GetString("button") ?? "left").Trim().ToLowerInvariant();
         if (button is not ("left" or "right" or "middle"))
         {
-            throw new CliUsageException("参数 --button 只能是 left、right 或 middle。");
+            throw new CliUsageException($"{step.Context}: button 只能是 left、right 或 middle。");
         }
 
-        int duration = ParseOptionalInt(args, "--duration-ms", 0, 60000) ?? 400;
-        int hold = ParseOptionalInt(args, "--hold-ms", 20, 5000) ?? 100;
-        string? modifiers = args.Get("--modifiers");
-        bool dryRun = args.Flag("--dry-run");
+        int duration = step.GetInt("durationMs", 0, 60000) ?? 400;
+        int hold = step.GetInt("holdMs", 20, 5000) ?? 100;
+        string? modifiers = step.GetModifiers();
         if (!dryRun)
         {
             InputAutomationService.Drag(fromX, fromY, toX, toY, button, modifiers, duration, hold);
         }
 
-        var node = new JsonObject
+        return new JsonObject
         {
-            ["ok"] = true,
-            ["action"] = "drag",
-            ["fromX"] = fromX,
-            ["fromY"] = fromY,
-            ["toX"] = toX,
-            ["toY"] = toY,
+            ["from"] = new JsonObject { ["x"] = fromX, ["y"] = fromY },
+            ["to"] = new JsonObject { ["x"] = toX, ["y"] = toY },
             ["button"] = button,
             ["modifiers"] = modifiers,
             ["durationMs"] = duration,
             ["holdMs"] = hold,
-            ["dryRun"] = dryRun,
         };
-        WriteNode(node, args, null);
-        return 0;
     }
 
-    private static int GuiScroll(ParsedArgs args)
+    private static JsonObject GuiStepScroll(StepArgs step, bool dryRun)
     {
-        args.EnsureOnly("--x", "--y", "--delta", "--horizontal", "--dry-run", "--compact", "-o", "--output");
-        int? x = null;
-        int? y = null;
-        int? delta = null;
-        string? xRaw = args.Get("--x");
-        string? yRaw = args.Get("--y");
-        string? deltaRaw = args.Get("--delta");
-        if (xRaw is not null || yRaw is not null)
+        int delta = step.RequireInt("delta", -100, 100);
+        int? x = step.GetInt("x", -100000, 100000);
+        int? y = step.GetInt("y", -100000, 100000);
+        if (x.HasValue != y.HasValue)
         {
-            if (xRaw is null || yRaw is null)
-            {
-                throw new CliUsageException("scroll 需要同时提供 --x 和 --y。");
-            }
-
-            x = ParseIntText(xRaw, "--x");
-            y = ParseIntText(yRaw, "--y");
-            if (deltaRaw is null && args.Positionals.Count == 1)
-            {
-                deltaRaw = args.Positionals[0];
-            }
-            else if (args.Positionals.Count > 0)
-            {
-                throw new CliUsageException($"使用 --x/--y 时不能再指定多余位置参数：{args.Positionals[0]}");
-            }
-        }
-        else if (args.Positionals.Count == 3)
-        {
-            x = ParseIntText(args.Positionals[0], "x");
-            y = ParseIntText(args.Positionals[1], "y");
-            delta = ParseIntText(args.Positionals[2], "delta");
-        }
-        else if (args.Positionals.Count == 1)
-        {
-            delta = ParseIntText(args.Positionals[0], "delta");
-        }
-        else if (args.Positionals.Count > 0)
-        {
-            throw new CliUsageException("scroll 需要 --delta，或位置参数 <delta> / <x> <y> <delta>。");
+            throw new CliUsageException($"{step.Context}: x 和 y 必须同时提供。");
         }
 
-        if (deltaRaw is not null)
-        {
-            delta = ParseIntText(deltaRaw, "--delta");
-        }
-
-        if (!delta.HasValue)
-        {
-            throw new CliUsageException("scroll 需要 --delta <刻度>。");
-        }
-
-        if (delta.Value < -100 || delta.Value > 100)
-        {
-            throw new CliUsageException("参数 --delta 必须在 -100 到 100 之间（正数向上/向右滚动，负数向下/向左滚动）。");
-        }
-
-        bool horizontal = args.Flag("--horizontal");
-        bool dryRun = args.Flag("--dry-run");
+        bool horizontal = step.GetBool("horizontal");
         if (!dryRun)
         {
-            InputAutomationService.Scroll(x, y, delta.Value, horizontal);
+            InputAutomationService.Scroll(x, y, delta, horizontal);
         }
 
-        var node = new JsonObject
+        return new JsonObject
         {
-            ["ok"] = true,
-            ["action"] = "scroll",
             ["x"] = x,
             ["y"] = y,
-            ["delta"] = delta.Value,
+            ["delta"] = delta,
             ["horizontal"] = horizontal,
-            ["dryRun"] = dryRun,
         };
-        WriteNode(node, args, null);
-        return 0;
     }
 
-    private static string ReadTextSource(ParsedArgs args, bool allowPositionals)
+    private static string ReadStepTextSource(StepArgs step, bool allowTextProperty = true)
     {
-        string? textOption = args.Get("--text") ?? args.Get("--set-text");
-        string? fileOption = args.Get("--file") ?? args.Get("--text-file");
-        string? base64Option = args.Get("--base64");
-        bool stdin = args.Flag("--stdin");
-        int explicitSources = 0;
-        if (textOption is not null) explicitSources++;
-        if (fileOption is not null) explicitSources++;
-        if (base64Option is not null) explicitSources++;
-        if (stdin) explicitSources++;
-        if (explicitSources > 1)
+        string? text = allowTextProperty ? step.GetString("text") : null;
+        string? file = step.GetString("textFile", "file");
+        string? base64 = step.GetString("base64");
+        int sources = (text is null ? 0 : 1) + (file is null ? 0 : 1) + (base64 is null ? 0 : 1);
+        if (sources != 1)
         {
-            throw new CliUsageException("--text、--file、--base64、--stdin 只能选择一种。");
+            throw new CliUsageException($"{step.Context}: text、textFile/file、base64 必须且只能提供一个。");
         }
 
-        if (textOption is not null)
+        if (text is not null)
         {
-            if (args.Positionals.Count > 0)
-            {
-                throw new CliUsageException($"使用 --text 时不能再指定位置参数：{args.Positionals[0]}");
-            }
-
-            return textOption;
+            return text;
         }
 
-        if (fileOption is not null)
+        if (file is not null)
         {
-            if (args.Positionals.Count > 0)
+            string fullPath = Path.GetFullPath(file.Trim().Trim('"'));
+            if (!File.Exists(fullPath))
             {
-                throw new CliUsageException($"使用 --file 时不能再指定位置参数：{args.Positionals[0]}");
+                throw new FileNotFoundException($"文本文件不存在：{fullPath}", fullPath);
             }
 
-            string path = Path.GetFullPath(fileOption.Trim().Trim('"'));
-            if (!File.Exists(path))
-            {
-                throw new FileNotFoundException($"文本文件不存在：{path}", path);
-            }
-
-            return File.ReadAllText(path, Encoding.UTF8).TrimEnd('\r', '\n');
+            return File.ReadAllText(fullPath, Encoding.UTF8).TrimEnd('\r', '\n');
         }
 
-        if (base64Option is not null)
+        try
         {
-            if (args.Positionals.Count > 0)
-            {
-                throw new CliUsageException($"使用 --base64 时不能再指定位置参数：{args.Positionals[0]}");
-            }
-
-            try
-            {
-                return Encoding.UTF8.GetString(Convert.FromBase64String(base64Option));
-            }
-            catch (FormatException ex)
-            {
-                throw new CliUsageException($"--base64 不是有效的 Base64 文本：{ex.Message}");
-            }
+            return Encoding.UTF8.GetString(Convert.FromBase64String(base64!));
         }
-
-        if (stdin)
+        catch (FormatException ex)
         {
-            if (args.Positionals.Count > 0)
-            {
-                throw new CliUsageException($"使用 --stdin 时不能再指定位置参数：{args.Positionals[0]}");
-            }
-
-            return Console.In.ReadToEnd().TrimEnd('\r', '\n');
+            throw new CliUsageException($"{step.Context}: base64 无效：{ex.Message}");
         }
-
-        if (allowPositionals && args.Positionals.Count > 0)
-        {
-            return string.Join(" ", args.Positionals);
-        }
-
-        throw new CliUsageException("缺少文本内容（位置参数、--text、--file、--base64 或 --stdin）。");
     }
 
-    private static int GuiType(ParsedArgs args)
+    private static JsonObject GuiStepType(StepArgs step, bool dryRun)
     {
-        args.EnsureOnly("--text", "--file", "--base64", "--stdin", "--interval-ms", "--dry-run", "--compact", "-o", "--output");
-        string text = ReadTextSource(args, allowPositionals: true);
+        string text = ReadStepTextSource(step);
         if (text.Length == 0)
         {
-            throw new CliUsageException("type 的文本内容不能为空。");
+            throw new CliUsageException($"{step.Context}: 文本内容不能为空。");
         }
 
-        int interval = ParseOptionalInt(args, "--interval-ms", 0, 2000) ?? 8;
-        bool dryRun = args.Flag("--dry-run");
+        int interval = step.GetInt("intervalMs", 0, 2000) ?? 8;
         if (!dryRun)
         {
             InputAutomationService.TypeText(text, interval);
         }
 
-        var node = new JsonObject
-        {
-            ["ok"] = true,
-            ["action"] = "type",
-            ["textLength"] = text.Length,
-            ["intervalMs"] = interval,
-            ["dryRun"] = dryRun,
-        };
-        WriteNode(node, args, null);
-        return 0;
+        return new JsonObject { ["textLength"] = text.Length, ["intervalMs"] = interval };
     }
 
-    private static int GuiKey(ParsedArgs args)
+    private static JsonObject GuiStepKey(StepArgs step, bool dryRun)
     {
-        args.EnsureOnly("--keys", "--repeat", "--hold-ms", "--dry-run", "--compact", "-o", "--output");
-        string? keys = args.Get("--keys");
-        if (keys is null)
-        {
-            if (args.Positionals.Count == 0)
-            {
-                throw new CliUsageException("key 需要按键名称，如 Enter、Tab、Ctrl+V。");
-            }
-
-            keys = string.Concat(args.Positionals);
-        }
-        else if (args.Positionals.Count > 0)
-        {
-            throw new CliUsageException($"使用 --keys 时不能再指定位置参数：{args.Positionals[0]}");
-        }
-
-        if (string.IsNullOrWhiteSpace(keys))
-        {
-            throw new CliUsageException("key 的按键名称不能为空。");
-        }
-
-        int repeat = ParseOptionalInt(args, "--repeat", 1, 50) ?? 1;
-        int holdMs = ParseOptionalInt(args, "--hold-ms", 0, 5000) ?? 0;
-        bool dryRun = args.Flag("--dry-run");
+        string keys = step.RequireString("keys");
+        int repeat = step.GetInt("repeat", 1, 50) ?? 1;
+        int holdMs = step.GetInt("holdMs", 0, 5000) ?? 0;
         if (!dryRun)
         {
             InputAutomationService.PressKey(keys, repeat, holdMs);
         }
 
-        var node = new JsonObject
-        {
-            ["ok"] = true,
-            ["action"] = "key",
-            ["keys"] = keys,
-            ["repeat"] = repeat,
-            ["holdMs"] = holdMs,
-            ["dryRun"] = dryRun,
-        };
-        WriteNode(node, args, null);
-        return 0;
+        return new JsonObject { ["keys"] = keys, ["repeat"] = repeat, ["holdMs"] = holdMs };
     }
 
-    private static int GuiKeyDownUp(ParsedArgs args, bool down)
+    private static JsonObject GuiStepKeyDownUp(StepArgs step, bool down, bool dryRun)
     {
-        args.EnsureOnly("--keys", "--dry-run", "--compact", "-o", "--output");
-        string? keys = args.Get("--keys");
-        if (keys is null)
-        {
-            if (args.Positionals.Count == 0)
-            {
-                throw new CliUsageException("keydown/keyup 需要按键名称。");
-            }
-
-            keys = string.Concat(args.Positionals);
-        }
-        else if (args.Positionals.Count > 0)
-        {
-            throw new CliUsageException($"使用 --keys 时不能再指定位置参数：{args.Positionals[0]}");
-        }
-
-        if (string.IsNullOrWhiteSpace(keys))
-        {
-            throw new CliUsageException("keydown/keyup 的按键名称不能为空。");
-        }
-
-        bool dryRun = args.Flag("--dry-run");
+        string keys = step.RequireString("keys");
         if (!dryRun)
         {
             if (down) InputAutomationService.KeyDown(keys);
             else InputAutomationService.KeyUp(keys);
         }
 
-        var node = new JsonObject
-        {
-            ["ok"] = true,
-            ["action"] = down ? "keydown" : "keyup",
-            ["keys"] = keys,
-            ["dryRun"] = dryRun,
-        };
-        WriteNode(node, args, null);
-        return 0;
+        return new JsonObject { ["keys"] = keys };
     }
 
-    private static int GuiClipboard(ParsedArgs args)
+    private static JsonObject GuiStepClipboard(StepArgs step, bool dryRun)
     {
-        args.EnsureOnly("--get", "--clear", "--set-text", "--text-file", "--stdin", "--base64", "--set-file", "--set-files", "--compact", "-o", "--output");
-        if (args.Flag("--clear"))
+        string? operation = step.GetString("operation")?.Trim().ToLowerInvariant();
+        if (step.GetBool("clear") || operation == "clear")
         {
-            if (args.Positionals.Count > 0)
+            if (!dryRun)
             {
-                throw new CliUsageException($"使用 --clear 时不能再指定位置参数：{args.Positionals[0]}");
+                InputAutomationService.ClearClipboard();
             }
 
-            InputAutomationService.ClearClipboard();
-            WriteNode(new JsonObject { ["ok"] = true, ["action"] = "clipboard", ["operation"] = "clear" }, args, null);
-            return 0;
+            return new JsonObject { ["operation"] = "clear" };
         }
 
-        string? setText = args.Get("--set-text");
-        string? textFile = args.Get("--text-file");
-        string? base64 = args.Get("--base64");
-        bool stdin = args.Flag("--stdin");
-        string? setFile = args.Get("--set-file");
-        bool setFiles = args.Flag("--set-files");
-        if (setText is not null || textFile is not null || base64 is not null || stdin)
+        bool hasSetText = step.Has("setText", "text", "textFile", "file", "base64");
+        if (operation == "settext" || (operation is null && hasSetText))
         {
-            string text = ReadTextSource(args, allowPositionals: false);
-            InputAutomationService.SetClipboardText(text);
-            WriteNode(new JsonObject
+            string text = ReadStepTextSource(step);
+            if (!dryRun)
             {
-                ["ok"] = true,
-                ["action"] = "clipboard",
-                ["operation"] = "setText",
-                ["textLength"] = text.Length,
-            }, args, null);
-            return 0;
+                InputAutomationService.SetClipboardText(text);
+            }
+
+            return new JsonObject { ["operation"] = "setText", ["textLength"] = text.Length };
         }
 
-        if (setFile is not null || setFiles)
+        bool hasSetFiles = step.Has("setFile", "setFiles", "files");
+        if (operation == "setfiles" || (operation is null && hasSetFiles))
         {
             var paths = new List<string>();
-            if (setFile is not null)
+            string? single = step.GetString("setFile");
+            if (single is not null)
             {
-                if (args.Positionals.Count > 0)
-                {
-                    throw new CliUsageException($"使用 --set-file 时不能再指定位置参数：{args.Positionals[0]}");
-                }
-
-                paths.Add(setFile);
-            }
-            else
-            {
-                if (args.Positionals.Count == 0)
-                {
-                    throw new CliUsageException("clipboard --set-files 需要至少一个文件路径（位置参数）。");
-                }
-
-                paths.AddRange(args.Positionals);
+                paths.Add(single);
             }
 
-            InputAutomationService.SetClipboardFiles(paths);
-            WriteNode(new JsonObject
+            if (step.Has("setFiles"))
             {
-                ["ok"] = true,
-                ["action"] = "clipboard",
+                paths.AddRange(step.GetStringArray("setFiles"));
+            }
+
+            if (paths.Count == 0)
+            {
+                throw new CliUsageException($"{step.Context}: setFile 或 setFiles 至少需要一个文件路径。");
+            }
+
+            if (!dryRun)
+            {
+                InputAutomationService.SetClipboardFiles(paths);
+            }
+
+            return new JsonObject
+            {
                 ["operation"] = "setFiles",
                 ["files"] = new JsonArray(paths.Select(p => (JsonNode?)JsonValue.Create(p)).ToArray()),
-            }, args, null);
-            return 0;
+            };
+        }
+
+        if (operation is not null && operation != "get")
+        {
+            throw new CliUsageException($"{step.Context}: 未知 clipboard operation：{operation}");
         }
 
         ClipboardContent content = InputAutomationService.GetClipboardContent();
-        WriteNode(new JsonObject
+        return new JsonObject
         {
-            ["ok"] = true,
-            ["action"] = "clipboard",
             ["operation"] = "get",
             ["text"] = content.Text,
             ["textLength"] = content.Text.Length,
             ["files"] = new JsonArray(content.Files.Select(p => (JsonNode?)JsonValue.Create(p)).ToArray()),
-        }, args, null);
-        return 0;
+        };
     }
 
-    private static int GuiPaste(ParsedArgs args)
+    private static JsonObject GuiStepPaste(StepArgs step, bool dryRun)
     {
-        args.EnsureOnly("--text", "--file", "--base64", "--stdin", "--files", "--dry-run", "--compact", "-o", "--output");
-        bool files = args.Flag("--files");
-        string? textOption = args.Get("--text");
-        string? fileOption = args.Get("--file");
-        string? base64Option = args.Get("--base64");
-        bool stdin = args.Flag("--stdin");
-        bool hasTextSource = textOption is not null || fileOption is not null || base64Option is not null || stdin;
-        if (files && hasTextSource)
+        var files = step.GetStringArray("files");
+        bool hasTextSource = step.Has("text", "textFile", "file", "base64");
+        if (files.Count > 0 && hasTextSource)
         {
-            throw new CliUsageException("paste 的 --files 不能与文本来源参数同时使用。");
+            throw new CliUsageException($"{step.Context}: files 不能与文本来源同时使用。");
         }
 
         bool textSet = false;
-        int fileCount = 0;
-        bool dryRun = args.Flag("--dry-run");
-        if (files)
+        if (files.Count > 0)
         {
-            if (args.Positionals.Count == 0)
-            {
-                throw new CliUsageException("paste --files 需要至少一个文件路径（位置参数）。");
-            }
-
-            fileCount = args.Positionals.Count;
             if (!dryRun)
             {
-                InputAutomationService.SetClipboardFiles(args.Positionals);
+                InputAutomationService.SetClipboardFiles(files);
             }
         }
         else if (hasTextSource)
         {
-            string text = ReadTextSource(args, allowPositionals: false);
+            string text = ReadStepTextSource(step);
             if (text.Length == 0)
             {
-                throw new CliUsageException("paste 的文本内容不能为空。");
+                throw new CliUsageException($"{step.Context}: 文本内容不能为空。");
             }
 
             textSet = true;
@@ -1456,71 +1596,125 @@ internal static class Program
                 InputAutomationService.SetClipboardText(text);
             }
         }
-        else if (args.Positionals.Count > 0)
-        {
-            throw new CliUsageException($"使用 paste 粘贴文件时请加 --files：{args.Positionals[0]}");
-        }
 
         if (!dryRun)
         {
             InputAutomationService.PressKey("Ctrl+V");
         }
 
-        var node = new JsonObject
+        return new JsonObject
         {
-            ["ok"] = true,
-            ["action"] = "paste",
             ["textSet"] = textSet,
-            ["fileCount"] = fileCount,
-            ["dryRun"] = dryRun,
+            ["fileCount"] = files.Count,
         };
-        WriteNode(node, args, null);
-        return 0;
     }
 
-    private static int GuiWait(ParsedArgs args)
+    private static JsonObject GuiStepWait(StepArgs step, bool dryRun)
     {
-        args.EnsureOnly("--ms", "--dry-run", "--compact", "-o", "--output");
-        int ms;
-        string? msRaw = args.Get("--ms");
-        if (msRaw is not null)
-        {
-            if (args.Positionals.Count > 0)
-            {
-                throw new CliUsageException($"使用 --ms 时不能再指定位置参数：{args.Positionals[0]}");
-            }
-
-            ms = ParseIntText(msRaw, "--ms");
-        }
-        else
-        {
-            if (args.Positionals.Count != 1)
-            {
-                throw new CliUsageException("wait 需要毫秒数，如 wait 500 或 wait --ms 500。");
-            }
-
-            ms = ParseIntText(args.Positionals[0], "ms");
-        }
-
-        if (ms < 0 || ms > 120000)
-        {
-            throw new CliUsageException("wait 毫秒数必须在 0-120000 之间。");
-        }
-
-        bool dryRun = args.Flag("--dry-run");
+        int ms = step.RequireInt("ms", 0, 120000);
         if (!dryRun)
         {
             Thread.Sleep(ms);
         }
 
-        WriteNode(new JsonObject
+        return new JsonObject { ["ms"] = ms };
+    }
+
+    private static string ResolveScreenSelection(StepArgs step)
+    {
+        if (!step.TryGetValue(out JsonElement screenEl, "screen") || screenEl.ValueKind == JsonValueKind.Null)
         {
-            ["ok"] = true,
-            ["action"] = "wait",
-            ["ms"] = ms,
-            ["dryRun"] = dryRun,
-        }, args, null);
-        return 0;
+            return "primary";
+        }
+
+        string value;
+        if (screenEl.ValueKind == JsonValueKind.Number)
+        {
+            value = ReadIntElement(screenEl, $"{step.Context}.screen").ToString(CultureInfo.InvariantCulture);
+        }
+        else if (screenEl.ValueKind == JsonValueKind.String)
+        {
+            value = (screenEl.GetString() ?? "primary").Trim().ToLowerInvariant();
+        }
+        else
+        {
+            throw new CliUsageException($"{step.Context}: screen 必须是 primary、all、索引数字或字符串。");
+        }
+
+        if (value is "primary" or "all")
+        {
+            return value;
+        }
+
+        int screenCount = ScreenCaptureService.GetScreens().Count;
+        if (screenCount == 0)
+        {
+            throw new LingoException("未检测到可用显示器，无法截屏。");
+        }
+
+        if (!int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out int index) ||
+            index < 0 || index >= screenCount)
+        {
+            throw new CliUsageException($"{step.Context}: screen 取值无效（可用 0-{screenCount - 1}、primary 或 all）。");
+        }
+
+        return index.ToString(CultureInfo.InvariantCulture);
+    }
+
+    private static ImageRegion? ParseRegionElement(StepArgs step)
+    {
+        if (!step.TryGetValue(out JsonElement regionEl, "region") || regionEl.ValueKind == JsonValueKind.Null)
+        {
+            return null;
+        }
+
+        if (regionEl.ValueKind == JsonValueKind.String)
+        {
+            return ParseRegionOption(regionEl.GetString());
+        }
+
+        if (regionEl.ValueKind == JsonValueKind.Object)
+        {
+            var regionArgs = new StepArgs(regionEl, $"{step.Context}.region");
+            int x = regionArgs.RequireInt("x", 0, 1000000);
+            int y = regionArgs.RequireInt("y", 0, 1000000);
+            int width = regionArgs.RequireInt("width", 1, 1000000);
+            int height = regionArgs.RequireInt("height", 1, 1000000);
+            return new ImageRegion(x, y, width, height);
+        }
+
+        throw new CliUsageException($"{step.Context}: region 必须是 \"x,y,w,h\" 字符串或 {{x,y,width,height}} 对象。");
+    }
+
+    private static ElementDetectionOptions BuildElementOptionsFromStep(StepArgs step, AppSettings settings)
+    {
+        string? backend = step.GetString("backend");
+        if (!string.IsNullOrWhiteSpace(backend))
+        {
+            backend = backend.Trim().ToLowerInvariant();
+            if (backend is not ("auto" or "cpu" or "directml"))
+            {
+                throw new CliUsageException($"{step.Context}: backend 只能是 auto、cpu 或 directml。");
+            }
+        }
+
+        double? confidence = step.GetDouble("confidence", 0.01, 0.99);
+        double? iou = step.GetDouble("iou", 0.05, 0.95);
+        int? maxDetections = step.GetInt("maxDetections", 1, 300);
+        int? inputSize = step.GetInt("inputSize", 320, 1280);
+        if (inputSize.HasValue && inputSize.Value % 32 != 0)
+        {
+            throw new CliUsageException($"{step.Context}: inputSize 必须是 32 的倍数。");
+        }
+
+        return new ElementDetectionOptions
+        {
+            Backend = string.IsNullOrWhiteSpace(backend) ? null : backend,
+            ConfidenceThreshold = confidence,
+            NmsIouThreshold = iou,
+            MaxDetections = maxDetections,
+            InputSize = inputSize,
+        };
     }
 
     private static string NormalizeMatchText(string? value)
@@ -1542,39 +1736,50 @@ internal static class Program
         return sb.ToString();
     }
 
-    private static async Task<int> GuiWaitForAsync(ParsedArgs args)
+    private static async Task<JsonObject> GuiStepWaitForAsync(StepArgs step, bool dryRun)
     {
-        args.EnsureOnly(
-            "--process", "--title", "--class", "--hwnd", "--text", "--element-label", "--gone",
-            "--timeout", "--poll", "--screen", "--region", "--language", "-l", "--model",
-            "--backend", "--confidence", "--iou", "--max-detections", "--input-size",
-            "--compact", "-o", "--output");
-        if (args.Positionals.Count > 0)
-        {
-            throw new CliUsageException($"wait-for 不接受位置参数：{args.Positionals[0]}");
-        }
-
-        bool hasWindow = HasWindowSelector(args, out string? process, out string? title, out string? cls, out long? hwnd);
-        string? textNeedle = args.Get("--text");
-        string? elementNeedle = args.Get("--element-label");
+        bool hasWindow = HasWindowSelector(step, out string? process, out string? title, out string? cls, out long? hwnd);
+        string? textNeedle = step.GetString("text");
+        string? elementNeedle = step.GetString("elementLabel", "element-label");
         bool hasText = !string.IsNullOrWhiteSpace(textNeedle);
         bool hasElement = !string.IsNullOrWhiteSpace(elementNeedle);
         if (!hasWindow && !hasText && !hasElement)
         {
-            throw new CliUsageException("wait-for 至少需要窗口选择器、--text 或 --element-label 之一。");
+            throw new CliUsageException($"{step.Context}: wait-for 至少需要窗口选择器、text 或 elementLabel 之一。");
         }
 
-        int timeout = ParseOptionalInt(args, "--timeout", 0, 600000) ?? 10000;
-        int poll = ParseOptionalInt(args, "--poll", 10, 10000) ?? 500;
-        bool gone = args.Flag("--gone");
-        string screenSelection = args.Get("--screen") is null ? "primary" : ParseScreenOption(args);
-        ImageRegion? region = ParseRegionOption(args.Get("--region"));
+        int timeout = step.GetInt("timeout", 0, 600000) ?? 10000;
+        int poll = step.GetInt("poll", 10, 10000) ?? 500;
+        bool gone = step.GetBool("gone");
+        string screenSelection = ResolveScreenSelection(step);
+        ImageRegion? region = ParseRegionElement(step);
         AppSettings settings = LoadSettings();
-        ApplyModelOverride(args, settings);
+        string? model = step.GetString("model");
+        if (!string.IsNullOrWhiteSpace(model))
+        {
+            settings.ElementModelPath = Path.GetFullPath(model.Trim().Trim('"'));
+        }
+
         settings.ElementCacheEnabled = false;
         settings.OcrCacheEnabled = false;
-        string? language = ResolveLanguage(args.GetAny("--language", "-l"), settings);
-        ElementDetectionOptions? elementOptions = hasElement ? BuildElementOptions(args, settings) : null;
+        string? language = step.GetString("language", "languageTag");
+        if (string.IsNullOrWhiteSpace(language))
+        {
+            language = ResolveLanguage(null, settings);
+        }
+
+        ElementDetectionOptions? elementOptions = hasElement ? BuildElementOptionsFromStep(step, settings) : null;
+        if (dryRun)
+        {
+            return new JsonObject
+            {
+                ["matched"] = true,
+                ["evaluated"] = false,
+                ["gone"] = gone,
+                ["timeout"] = timeout,
+                ["poll"] = poll,
+            };
+        }
 
         long started = Environment.TickCount64;
         WindowMatchInfo? lastWindow = null;
@@ -1628,10 +1833,8 @@ internal static class Program
             bool matched = gone ? !allPresent : allPresent;
             if (matched)
             {
-                var node = new JsonObject
+                return new JsonObject
                 {
-                    ["ok"] = true,
-                    ["action"] = "wait-for",
                     ["matched"] = true,
                     ["gone"] = gone,
                     ["elapsedMs"] = Environment.TickCount64 - started,
@@ -1639,8 +1842,6 @@ internal static class Program
                     ["elementFound"] = hasElement ? elementPresent : null,
                     ["window"] = lastWindow is null ? null : WindowToNode(lastWindow),
                 };
-                WriteNode(node, args, null);
-                return 0;
             }
 
             long elapsed = Environment.TickCount64 - started;
@@ -2239,7 +2440,7 @@ internal static class Program
             命令:
               analyze <图片>   OCR + 元素识别（默认输出全部内容，用 --ocr / --elements 选择）
               screenshot       直接截屏识别（默认输出全部内容，用 --ocr / --elements 选择）
-              gui <动作>       GUI 控制：窗口/鼠标/键盘/剪贴板/等待条件，统一入口
+              gui             JSON 动作链 GUI 控制：窗口/鼠标/键盘/剪贴板/等待条件
               info             查看 OCR 语言、模型、DirectML、显示器与缓存状态
 
             输出选择:
@@ -2265,31 +2466,27 @@ internal static class Program
                                      捕获指定窗口区域（返回坐标相对该窗口截图）
               说明: 都不指定时默认主显示器全屏；--screen all 表示全部显示器虚拟桌面。
 
-            GUI 控制（lingo-cli gui <动作> [选项]）:
-              windows        列出窗口（--process / --title / --class / --all）
-              focus          激活窗口（--process / --title / --class / --hwnd，--timeout 等待，--poll）
-              launch         启动程序/打开文件或 URL（目标、--args、--cwd、--wait-process/--wait-title）
-              close | minimize | maximize | restore | window-move | window-resize
-                             窗口操作（选择器同上；window-move 需 --x/--y；window-resize 需 --width/--height）
-              cursor         获取光标位置，或 --x/--y 移动光标；move 强制移动；hover 悬停 --duration-ms
-              click | dblclick | rightclick
-                             点击（--x/--y 或省略用当前光标；--button left|right|middle；--count；
-                             --modifiers Ctrl,Shift,Alt；--hold-ms）
-              mousedown | mouseup  单独按下/释放鼠标键（可选 --x/--y、--button）
-              drag           拖拽（--from x,y --to x,y 或 --x1/--y1/--x2/--y2 或四个位置参数；
-                             --button；--modifiers；--duration-ms；--hold-ms）
-              scroll         滚轮滚动（--delta 正数向上/右、负数向下/左；--horizontal；可选 --x/--y）
-              type           输入文本（--text / --file / --stdin / --base64；--interval-ms）
-              key            组合键（--keys 或位置参数，如 Ctrl+V；--repeat；--hold-ms）
-              keydown | keyup 单独按住/释放按键或组合键
-              clipboard      读取/设置剪贴板（默认读取；--set-text/--text-file/--stdin/--base64；
-                             --set-file <路径>；--set-files <路径...>；--clear）
-              paste          发送 Ctrl+V（可选 --text/--file/--stdin/--base64 先设置文本，
-                             或 --files <路径...> 设置文件后粘贴）
-              wait           固定等待毫秒数（--ms 或位置参数）
-              wait-for       等待条件（窗口选择器、--text 或 --element-label；--gone 等待消失；
-                             --timeout 默认 10000；--poll 默认 500；支持 --screen、--region、--language）
-              通用:           各修改类动作支持 --dry-run 预演；支持 --compact 与 -o/--output 输出 JSON。
+            GUI 动作链（全部控制参数改为 JSON 输入一次执行）:
+              lingo-cli gui --file <actions.json> [--dry-run] [--compact] [-o <结果.json>]
+              lingo-cli gui --json '<JSON>' [--dry-run] ...
+              lingo-cli gui --stdin [--dry-run] ...               # 从标准输入读取 JSON
+              输入选项（三选一）: --file/-f <文件> | --json <JSON 字符串> | --stdin
+                也可以使用单个位置参数作为 JSON 文件路径。
+              顶层 JSON:
+                { "stopOnError": true, "delayBetweenMs": {"min":100,"max":300}, "steps": [ {...} ] }
+              steps[] 每步: action（必填），可选 delayBeforeMs / delayAfterMs（数值或 {min,max} 随机范围）
+              支持 action:
+                windows / focus / launch / close / minimize / maximize / restore /
+                window-move / window-resize / cursor / move / hover / click / dblclick /
+                rightclick / mousedown / mouseup / drag / scroll / type / key / keydown /
+                keyup / clipboard / paste / wait / wait-for
+              常用字段:
+                窗口: process/title/class/hwnd/timeout/poll/all
+                点击: x/y/button/count/modifiers/holdMs；拖拽: from/to 或 x1/y1/x2/y2/durationMs；
+                滚动: delta/horizontal/x/y；输入: text/textFile/base64/intervalMs；
+                剪贴板: operation/clear/setText/setFile/setFiles；粘贴: text/textFile/base64/files；
+                等待条件: text/elementLabel/gone/timeout/poll/screen/region/language/model/backend/inputSize
+              --dry-run 只解析并返回各步骤计划，不执行实际点击/输入/等待；输出包含每一步结果与耗时。
 
             缓存与输出:
               --cache-dir <目录>     元素与 OCR 缓存共用根目录（覆盖 settings.json）
@@ -2313,12 +2510,10 @@ internal static class Program
               lingo-cli screenshot --region 0,0,1280,720 --screen primary
               lingo-cli screenshot --screen all --fullscreen --backend cpu
               lingo-cli screenshot --window-process Weixin --ocr --save-image wechat.png
-              lingo-cli gui windows --process Weixin
-              lingo-cli gui focus --process Weixin --timeout 5000
-              lingo-cli gui click --x 920 --y 1307 --modifiers Ctrl
-              lingo-cli gui clipboard --set-files D:\file.txt
-              lingo-cli gui paste --files D:\file.txt
-              lingo-cli gui wait-for --process Weixin --title 选择文件 --timeout 5000
+              lingo-cli gui --file actions.json
+              lingo-cli gui --file actions.json --dry-run --compact
+              lingo-cli gui --json '{"steps":[{"action":"cursor"}]}'
+              Get-Content actions.json -Raw | lingo-cli gui --stdin
 
             缓存说明:
               元素结果按像素内容、模型和检测参数生成 SHA-256 指纹持久化；OCR 结果按区域

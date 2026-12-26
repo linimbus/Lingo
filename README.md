@@ -72,12 +72,65 @@ Models/
 └─ README.md
 ```
 
-将模型 zip 解压到 `lingo-cli.exe` 所在目录即可自动查找 `Models\icon_detect_v3.onnx`。也可以通过以下方式指定：
+将模型 zip 解压到 `lingo-cli.exe` 与 `SKILL.md` 所在目录即可自动查找 `Models\icon_detect_v3.onnx`。也可以通过以下方式指定：
 
 - 命令行 `--model <路径>`
 - 环境变量 `LINGO_ICON_MODEL`
 - `settings.json` 的 `elementModelPath`
 - 放到应用数据目录：`%APPDATA%\LingoControl\Models\icon_detect_v3.onnx`
+
+## 部署步骤
+
+以下以发布包 `1.0.2`、部署目录 `D:\LingoCLI` 为例：
+
+1. 从 GitHub Release 下载 `lingo-cli-<版本>.zip` 和 `lingo-models-<版本>.zip`。
+2. 解压 CLI zip。CLI zip 内包含一个顶层目录 `lingo-cli-<版本>\`，确保最终的 `lingo-cli.exe`、`SKILL.md` 等文件位于部署目录中：
+
+```powershell
+New-Item -ItemType Directory -Force D:\LingoCLI | Out-Null
+Expand-Archive .\lingo-cli-1.0.2.zip -DestinationPath D:\LingoCLI -Force
+Move-Item D:\LingoCLI\lingo-cli-1.0.2\* D:\LingoCLI -Force
+Remove-Item D:\LingoCLI\lingo-cli-1.0.2 -Recurse -Force
+```
+
+3. 将模型包解压到 `SKILL.md`（以及 `lingo-cli.exe`）所在的目录。模型包内自带 `Models\` 顶层目录，解压后应得到 `Models\icon_detect_v3.onnx`：
+
+```powershell
+Expand-Archive .\lingo-models-1.0.2.zip -DestinationPath D:\LingoCLI -Force
+```
+
+> 如果你保留了 CLI zip 的顶层目录（例如 `D:\LingoCLI\lingo-cli-1.0.2\`），请把模型包解压到该顶层目录内，也就是确保 `Models\` 与 `SKILL.md` 同级，而不是放到 `D:\LingoCLI\` 外层。
+
+部署完成后的目录结构应为：
+
+```text
+D:\LingoCLI\
+├─ lingo-cli.exe
+├─ lingo-cli.dll
+├─ lingo-cli.deps.json
+├─ lingo-cli.runtimeconfig.json
+├─ SKILL.md
+├─ Models\
+│  ├─ icon_detect_v3.onnx
+│  ├─ icon_detect_v3.json
+│  ├─ LICENSE-icon_detect_v3.txt
+│  └─ README.md
+└─ ...（其他运行时与 ONNX Runtime 文件）
+```
+
+4. 验证部署环境，确认 `modelAvailable` 为 `true`、`modelPath` 指向 `Models\icon_detect_v3.onnx`：
+
+```powershell
+D:\LingoCLI\lingo-cli.exe info
+```
+
+5. 可选：执行一次截屏识别验证 OCR 与元素识别：
+
+```powershell
+D:\LingoCLI\lingo-cli.exe screenshot --ocr --elements --input-size 960 --output screen.json
+```
+
+仅使用 `--ocr` 模式不需要模型文件；使用 `analyze`/`screenshot` 的元素检测能力时需要 `Models\icon_detect_v3.onnx`（或通过 `--model`、`LINGO_ICON_MODEL`、`settings.json` 的 `elementModelPath` 指定）。
 
 ## 快速开始
 
@@ -205,52 +258,69 @@ lingo-cli --data-dir D:\portable\data info
 - `ocrCacheEnabled`、`ocrCacheMaxFiles`、`ocrCacheDirectory`
 - 路径非法时另含 `elementCacheError`
 
-### `gui <动作>` — 统一 GUI 控制入口
+### `gui` — JSON 动作链 GUI 控制
 
-`lingo-cli gui` 将所有输入控制能力集中在同一命令入口下，动作通过第一个位置参数或 `--action` 指定；所有动作输出 JSON，支持 `--compact` 和 `-o/--output`，修改类动作支持 `--dry-run` 预演。
+`lingo-cli gui` 将所有 GUI 控制参数统一为 JSON 输入，一次调用执行完整动作链，并支持每步之间按动态随机范围等待。
 
-| 动作 | 说明 |
-| --- | --- |
-| `windows` | 列出窗口（`--process`、`--title`、`--class`、`--all`） |
-| `focus` | 激活窗口（`--process`、`--title`、`--class`、`--hwnd`、`--timeout`、`--poll`） |
-| `launch` | 启动程序、打开文件或 URL（目标位置参数或 `--target`；`--args`、`--cwd`、`--wait-process`、`--wait-title`、`--timeout`） |
-| `close` / `minimize` / `maximize` / `restore` | 窗口关闭/最小化/最大化/还原（窗口选择器同上） |
-| `window-move` / `window-resize` | 移动窗口（`--x`、`--y`）/ 调整大小（`--width`、`--height`） |
-| `cursor` / `move` / `hover` | 获取或移动鼠标（`--x`、`--y`）；`hover --duration-ms` 悬停 |
-| `click` / `dblclick` / `rightclick` | 点击（`--x/--y` 或省略用当前光标、`--button left\|right\|middle`、`--count`、`--modifiers Ctrl,Shift,Alt`、`--hold-ms`） |
-| `mousedown` / `mouseup` | 单独按下/释放鼠标键 |
-| `drag` | 拖拽（`--from x,y --to x,y` 或 `--x1/--y1/--x2/--y2`；`--button`、`--modifiers`、`--duration-ms`、`--hold-ms`） |
-| `scroll` | 滚轮滚动（`--delta` 正数向上/右、负数向下/左；`--horizontal`；可选 `--x/--y`） |
-| `type` | 输入文本（`--text`、`--file`、`--stdin`、`--base64`；`--interval-ms`） |
-| `key` / `keydown` / `keyup` | 发送组合键（如 `Ctrl+V`、`Alt+N`；`--repeat`、`--hold-ms`）或单独按下/释放按键 |
-| `clipboard` | 读取剪贴板（默认），或 `--set-text`/`--text-file`/`--stdin`/`--base64` 设置文本、`--set-file <路径>` / `--set-files <路径...>` 设置文件、`--clear` 清空 |
-| `paste` | 发送 Ctrl+V；可先通过 `--text`/`--file`/`--stdin`/`--base64` 设置文本，或 `--files <路径...>` 设置文件列表后粘贴 |
-| `wait` | 固定等待毫秒数（`--ms` 或位置参数） |
-| `wait-for` | 等待窗口/OCR 文本/元素标签条件满足；支持 `--gone` 等待消失、`--timeout`、`--poll`、`--screen`、`--region`、`--language` |
-
-窗口选择器：`--process <进程名>`、`--title <标题子串>`、`--class <类名子串>`、`--hwnd <句柄（十进制或 0x 十六进制）>`。
+输入方式三选一：
 
 ```powershell
-# 查看并激活微信窗口
-lingo-cli gui windows --process Weixin
-lingo-cli gui focus --process Weixin --timeout 5000
+lingo-cli gui --file actions.json          # 读取 JSON 文件（也可直接 gui actions.json）
+lingo-cli gui --json '{"steps":[...]}'     # 直接传 JSON 字符串
+Get-Content actions.json -Raw | lingo-cli gui --stdin
+```
 
-# 点击、输入、组合键、拖拽、滚动
-lingo-cli gui click --x 920 --y 1307
-lingo-cli gui type --text "hello"
-lingo-cli gui key Ctrl+V
-lingo-cli gui drag --from 100,200 --to 500,300 --duration-ms 500
-lingo-cli gui scroll --x 550 --y 750 --delta 5
+全局选项：`--dry-run`（只解析并返回各步骤计划，不实际执行/不等待）、`--compact`、`-o/--output <文件>`。
 
-# 剪贴板与文件粘贴
-lingo-cli gui clipboard --set-text "hello"
-lingo-cli gui clipboard --get
-lingo-cli gui clipboard --set-files D:\file.txt
-lingo-cli gui paste --files D:\file.txt
+JSON 结构：
 
-# 等待条件并截图
-lingo-cli gui wait-for --process Weixin --title 选择文件 --timeout 5000
-lingo-cli screenshot --window-process Weixin --ocr --save-image wechat.png
+```json
+{
+  "stopOnError": true,
+  "delayBetweenMs": { "min": 100, "max": 300 },
+  "steps": [
+    { "action": "focus", "process": "Weixin", "timeout": 5000 },
+    { "action": "click", "x": 920, "y": 1307, "delayBeforeMs": { "min": 100, "max": 300 } },
+    { "action": "wait-for", "process": "Weixin", "title": "选择文件", "timeout": 5000 },
+    { "action": "type", "text": "hello", "delayAfterMs": { "min": 200, "max": 600 } },
+    { "action": "key", "keys": "Enter" }
+  ]
+}
+```
+
+- `stopOnError`：默认 `true`，步骤失败立即停止；`false` 继续执行后续步骤。
+- `delayBetweenMs`（别名 `defaultDelayMs`）：步骤间默认延迟，可为毫秒整数或 `{"min":x,"max":y}` 随机范围。
+- 每步可选 `delayBeforeMs` / `delayAfterMs`（别名 `delayMs`）：毫秒整数或 `{min,max}` 随机范围，每次执行随机取值；单步配置优先于 `delayBetweenMs`。
+- 每步可选 `dryRun: true` 覆盖全局 `--dry-run`。
+- 输出 JSON 包含 `ok`、`action:"chain"`、`dryRun`、`stepCount`、`completed`、`failed`、`stoppedEarly`、`elapsedMs`、`steps[]`；每步包含 `index`、`action`、`ok`、`dryRun`、实际延迟、`elapsedMs` 与动作结果，失败时含 `error`。
+
+支持的动作与字段：
+
+| action | JSON 字段 |
+| --- | --- |
+| `windows` | `process`、`title`、`class`/`className`、`all`/`includeAll` |
+| `focus` | 窗口选择器、`timeout`、`poll` |
+| `launch` | `target`、`args`、`cwd`、`waitProcess`、`waitTitle`、`timeout`、`poll` |
+| `close` / `minimize` / `maximize` / `restore` | 窗口选择器、`timeout`、`poll` |
+| `window-move` / `window-resize` | 窗口选择器、`x`/`y` 或 `width`/`height` |
+| `cursor` / `move` / `hover` | `x`、`y`、`durationMs`（`cursor` 可省略坐标获取当前位置） |
+| `click` / `dblclick` / `rightclick` | `x`、`y`、`button`、`count`、`modifiers`、`holdMs` |
+| `mousedown` / `mouseup` | 可选 `x`、`y`、`button` |
+| `drag` | `from`/`to` 或 `x1`/`y1`/`x2`/`y2`、`button`、`modifiers`、`durationMs`、`holdMs` |
+| `scroll` | `delta`、`horizontal`、可选 `x`/`y` |
+| `type` | `text` / `textFile`（或 `file`） / `base64`、`intervalMs` |
+| `key` / `keydown` / `keyup` | `keys`、`repeat`、`holdMs` |
+| `clipboard` | `operation`（`get`/`clear`/`setText`/`setFiles`）、`clear`、`setText`/`text`/`textFile`/`base64`、`setFile`、`setFiles` |
+| `paste` | 可选 `text`/`textFile`/`file`/`base64` 或 `files` 数组；默认直接发送 Ctrl+V |
+| `wait` | `ms` |
+| `wait-for` | 窗口选择器或 `text` / `elementLabel`、`gone`、`timeout`、`poll`、`screen`、`region`、`language`、`model`、`backend`、`inputSize`、`confidence`、`iou`、`maxDetections` |
+
+窗口选择器字段：`process`、`title`、`class`/`className`、`hwnd`（十进制或 `0x` 十六进制）。
+
+```powershell
+lingo-cli gui --file actions.json --dry-run --compact
+lingo-cli gui --json '{"steps":[{"action":"cursor"}]}'
+lingo-cli gui --file actions.json -o result.json
 ```
 
 ### 全局选项

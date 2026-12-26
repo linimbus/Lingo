@@ -119,34 +119,71 @@ lingo-cli --data-dir D:\portable\data info
 - `ocrCacheEnabled`、`ocrCacheMaxFiles`、`ocrCacheDirectory`
 - 路径非法时另含 `elementCacheError`
 
-### `gui <动作>` — 统一 GUI 控制入口
+### `gui` — JSON 动作链 GUI 控制
 
-所有窗口/鼠标/键盘/剪贴板/等待操作通过 `lingo-cli gui <动作>` 执行，输出 JSON，支持 `--compact`、`-o/--output`；修改类动作支持 `--dry-run`。
+所有 GUI 控制统一通过 JSON 输入，不再使用逐动作 CLI 参数；一次调用可执行包含多个动作及动态延迟范围的完整动作链。
 
-常用动作：
+输入方式（三选一）：
 
-- `windows`：列出窗口（`--process`、`--title`、`--class`、`--all`）
-- `focus`：激活窗口（选择器 + `--timeout`、`--poll`）
-- `launch`：启动程序/打开文件或 URL（`--args`、`--cwd`、`--wait-process`、`--wait-title`）
-- `close` / `minimize` / `maximize` / `restore` / `window-move` / `window-resize`：窗口管理
-- `cursor` / `move` / `hover`：鼠标位置、移动、悬停
-- `click` / `dblclick` / `rightclick` / `mousedown` / `mouseup` / `drag` / `scroll`：鼠标操作（支持修饰键、按住时间、拖拽、水平滚动）
-- `type` / `key` / `keydown` / `keyup`：文本输入（`--text`、`--file`、`--stdin`、`--base64`）与组合键
-- `clipboard`：读取/设置文本或文件列表（`--set-text`、`--set-file`、`--set-files`、`--clear`）
-- `paste`：发送 Ctrl+V（可用 `--text`/`--file`/`--stdin`/`--base64` 或 `--files <路径...>` 先设置剪贴板）
-- `wait`：固定等待毫秒数；`wait-for`：等待窗口/文本/元素标签出现或消失（`--gone`、`--timeout`、`--poll`、`--element-label`）
+- `--file <路径>` / `-f <路径>`：从 JSON 文件读取；也可以用单个位置参数作为 JSON 文件路径
+- `--json '<JSON>'`：直接传入 JSON 字符串
+- `--stdin`：从标准输入读取 JSON
 
-窗口选择器：`--process`、`--title`、`--class`、`--hwnd`。
+全局选项：`--dry-run`（只解析并返回各步骤计划，不实际执行/不等待）、`--compact`、`-o, --output <文件>`。
+
+顶层 JSON 结构：
+
+```json
+{
+  "stopOnError": true,
+  "delayBetweenMs": { "min": 100, "max": 300 },
+  "steps": [
+    { "action": "focus", "process": "Weixin", "timeout": 5000 },
+    { "action": "click", "x": 920, "y": 1307, "delayBeforeMs": { "min": 100, "max": 300 } },
+    { "action": "wait-for", "process": "Weixin", "title": "选择文件", "timeout": 5000 },
+    { "action": "type", "text": "hello", "delayAfterMs": { "min": 200, "max": 600 } },
+    { "action": "key", "keys": "Enter" }
+  ]
+}
+```
+
+- `stopOnError`：默认 `true`，某步失败立即停止；为 `false` 时继续执行后续步骤。
+- `delayBetweenMs`（别名 `defaultDelayMs`）：默认步骤间延迟，可为毫秒整数或 `{"min":整数,"max":整数}` 随机范围。
+- 每一步可选 `delayBeforeMs` / `delayAfterMs`（别名 `delayMs`）：毫秒整数或随机范围，每次执行在该范围内随机取值；单步显式配置优先于 `delayBetweenMs`。
+- 每一步可选 `dryRun: true` 覆盖全局 `--dry-run`。
+- 输出 JSON 包含：`ok`、`action: "chain"`、`dryRun`、`stepCount`、`completed`、`failed`、`stoppedEarly`、`elapsedMs`、`steps[]`；每个步骤包含 `index`、`action`、`ok`、`dryRun`、实际 `delayBeforeMs` / `delayAfterMs`、`elapsedMs`、动作结果字段，失败时包含 `error`。
+
+支持的步骤动作（`steps[].action`）：
+
+| action | 字段 |
+| --- | --- |
+| `windows` | `process`、`title`、`class`/`className`、`all`/`includeAll` |
+| `focus` | 窗口选择器、`timeout`、`poll` |
+| `launch` | `target`、`args`（字符串或数组）、`cwd`、`waitProcess`、`waitTitle`、`timeout`、`poll` |
+| `close` / `minimize` / `maximize` / `restore` | 窗口选择器、`timeout`、`poll` |
+| `window-move` / `window-resize` | 窗口选择器；`x`,`y` 或 `width`,`height` |
+| `cursor` | 无字段时获取光标位置；或 `x`,`y` 移动光标 |
+| `move` | `x`、`y` |
+| `hover` | `x`、`y`、`durationMs` |
+| `click` / `dblclick` / `rightclick` | `x`、`y`（省略用当前光标）、`button`（`left`/`right`/`middle`）、`count`、`modifiers`（字符串或数组，如 `["Ctrl","Shift"]`）、`holdMs` |
+| `mousedown` / `mouseup` | 可选 `x`、`y`、`button` |
+| `drag` | `from`/`to`（`{x,y}`、`[x,y]` 或 `"x,y"`）或 `x1`/`y1`/`x2`/`y2`；`button`、`modifiers`、`durationMs`、`holdMs` |
+| `scroll` | `delta`（正数向上/右，负数向下/左）、`horizontal`、可选 `x`/`y` |
+| `type` | `text` / `textFile`（或 `file`） / `base64` 三选一；`intervalMs` |
+| `key` | `keys`（如 `Ctrl+V`）、`repeat`、`holdMs` |
+| `keydown` / `keyup` | `keys` |
+| `clipboard` | 默认读取；`operation` 可显式指定 `get`/`clear`/`setText`/`setFiles`；`clear`、`setText`/`text`/`textFile`/`base64`、`setFile` 或 `setFiles` 数组 |
+| `paste` | 可选 `text`/`textFile`/`file`/`base64` 先设置文本，或 `files` 数组先设置文件列表；不提供则直接发送 Ctrl+V |
+| `wait` | `ms` |
+| `wait-for` | 窗口选择器或 `text` / `elementLabel` 至少一个；`gone` 等待消失、`timeout`（默认 10000）、`poll`（默认 500）、`screen`、`region`、`language`、`model`、`backend`、`inputSize`、`confidence`、`iou`、`maxDetections` |
+
+窗口选择器字段：`process`、`title`、`class`/`className`、`hwnd`（十进制或 `0x` 十六进制）。
 
 ```powershell
-lingo-cli gui focus --process Weixin --timeout 5000
-lingo-cli gui click --x 920 --y 1307
-lingo-cli gui type --text "hello"
-lingo-cli gui key Ctrl+V
-lingo-cli gui drag --from 100,200 --to 500,300
-lingo-cli gui clipboard --set-files D:\file.txt
-lingo-cli gui paste --files D:\file.txt
-lingo-cli gui wait-for --process Weixin --title 选择文件 --timeout 5000
+lingo-cli gui --file actions.json
+lingo-cli gui --file actions.json --dry-run --compact
+lingo-cli gui --json '{"steps":[{"action":"cursor"}]}'
+Get-Content actions.json -Raw | lingo-cli gui --stdin
 ```
 
 ### 全局选项
