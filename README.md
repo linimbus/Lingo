@@ -648,7 +648,7 @@ LingoMcp = "<程序目录>\lingo-mcp.exe" --tray
 
 ### MCP 打包
 
-`scripts\publish-cli.ps1` 默认同时构建 CLI、MCP 和模型包：
+`scripts\publish-cli.ps1` 默认同时构建 CLI、MCP、Agent 和模型包：
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\publish-cli.ps1
