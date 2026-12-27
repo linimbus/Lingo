@@ -104,7 +104,7 @@ lingo-cli --version
 | --- | --- |
 | `windows` | `process`、`title`、`class`/`className`、`all`/`includeAll` |
 | `focus` | 窗口选择器、`timeout`、`poll` |
-| `launch` | `target`、`args`、`cwd`、`waitProcess`、`waitTitle`、`focus`（默认 `true`，等待到窗口后自动前台聚焦）、`timeout`、`poll` |
+| `launch` | `target`（支持 `winword.exe` 等程序名，按 App Paths/PATH/Windows 目录解析，也支持完整路径）、`args`、`cwd`、`waitProcess`、`waitTitle`、`focus`（默认 `true`，等待到窗口后自动前台聚焦）、`timeout`、`poll` |
 | `close` / `minimize` / `maximize` / `restore` | 窗口选择器、`timeout`、`poll` |
 | `window-move` / `window-resize` | 窗口选择器、`x`/`y` 或 `width`/`height` |
 | `cursor` / `move` / `hover` | `x`、`y`、`durationMs`（`cursor` 可省略坐标获取当前位置） |
@@ -244,22 +244,22 @@ Models/
 
 ## 部署步骤
 
-以下以发布包 `1.3.2`、部署目录 `D:\LingoCLI` 为例：
+以下以发布包 `1.3.3`、部署目录 `D:\LingoCLI` 为例：
 
 1. 从 GitHub Release 下载 `lingo-cli-<版本>.zip` 和 `lingo-models-<版本>.zip`。
 2. 解压 CLI zip。CLI zip 内包含一个顶层目录 `lingo-cli-<版本>\`，确保最终的 `lingo-cli.exe`、`SKILL.md` 等文件位于部署目录中：
 
 ```powershell
 New-Item -ItemType Directory -Force D:\LingoCLI | Out-Null
-Expand-Archive .\lingo-cli-1.3.2.zip -DestinationPath D:\LingoCLI -Force
-Move-Item D:\LingoCLI\lingo-cli-1.3.2\* D:\LingoCLI -Force
-Remove-Item D:\LingoCLI\lingo-cli-1.3.2 -Recurse -Force
+Expand-Archive .\lingo-cli-1.3.3.zip -DestinationPath D:\LingoCLI -Force
+Move-Item D:\LingoCLI\lingo-cli-1.3.3\* D:\LingoCLI -Force
+Remove-Item D:\LingoCLI\lingo-cli-1.3.3 -Recurse -Force
 ```
 
 3. 将模型包解压到 `SKILL.md`（以及 `lingo-cli.exe`）所在的目录。模型包内自带 `Models\` 顶层目录，解压后应得到 `Models\icon_detect_v3.onnx`：
 
 ```powershell
-Expand-Archive .\lingo-models-1.3.2.zip -DestinationPath D:\LingoCLI -Force
+Expand-Archive .\lingo-models-1.3.3.zip -DestinationPath D:\LingoCLI -Force
 ```
 
 4. 验证部署环境与模型状态：
@@ -478,7 +478,7 @@ GET  http://127.0.0.1:8765/health
   "result": {
     "protocolVersion": "2025-03-26",
     "capabilities": { "tools": { "listChanged": false } },
-    "serverInfo": { "name": "lingo-mcp", "version": "1.3.2" },
+    "serverInfo": { "name": "lingo-mcp", "version": "1.3.3" },
     "instructions": "lingo-mcp runs Windows local visual GUI automation action chains. Call lingo_run_chain with the same JSON object accepted by lingo-cli (steps is required). ..."
   }
 }

@@ -343,6 +343,7 @@ public static class OcrService
     private static readonly Queue<string> CacheOrder = new();
     private static int _ocrWritesSincePrune;
     private static int _ocrPruneMaxFiles;
+    private static int _ocrPruneRunning;
 
     public static int NormalizeOcrCacheMaxFiles(int value)
     {
@@ -461,7 +462,8 @@ public static class OcrService
         string? memoryKey, FrameSnapshot frame, string? requestedLanguage, string langKey,
         AppSettings? settings, CancellationToken ct)
     {
-        if (memoryKey is not null)
+        bool cacheEnabled = settings is null || settings.OcrCacheEnabled;
+        if (memoryKey is not null && cacheEnabled)
         {
             lock (CacheLock)
             {
@@ -508,7 +510,7 @@ public static class OcrService
         OcrContent content = await RecognizeCoreAsync(
             frame.Bgra, frame.Width, frame.Height, frame.X, frame.Y, frame.FullWidth, frame.FullHeight,
             requestedLanguage, ct).ConfigureAwait(false);
-        if (memoryKey is not null)
+        if (memoryKey is not null && cacheEnabled)
         {
             RememberMemory(memoryKey, content);
         }
@@ -664,7 +666,20 @@ public static class OcrService
             if (limitChanged || Interlocked.Increment(ref _ocrWritesSincePrune) >= pruneInterval)
             {
                 Interlocked.Exchange(ref _ocrWritesSincePrune, 0);
-                PruneDiskCache(directory, maxFiles);
+                if (Interlocked.CompareExchange(ref _ocrPruneRunning, 1, 0) == 0)
+                {
+                    ThreadPool.QueueUserWorkItem(_ =>
+                    {
+                        try
+                        {
+                            PruneDiskCache(directory, maxFiles);
+                        }
+                        finally
+                        {
+                            Interlocked.Exchange(ref _ocrPruneRunning, 0);
+                        }
+                    });
+                }
             }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or

@@ -271,7 +271,10 @@ public sealed class McpSettingsStore
         cli.OcrCacheMaxFiles = OcrService.NormalizeOcrCacheMaxFiles(cli.OcrCacheMaxFiles);
 
         string json = JsonSerializer.Serialize(cli, JsonDefaults.Options);
-        File.WriteAllText(AppPaths.SettingsFile, json + Environment.NewLine, new UTF8Encoding(false));
+        string settingsPath = AppPaths.SettingsFile;
+        string temp = settingsPath + ".tmp-" + Guid.NewGuid().ToString("N");
+        File.WriteAllText(temp, json + Environment.NewLine, new UTF8Encoding(false));
+        File.Move(temp, settingsPath, true);
     }
 
     public static string EffectiveDataDirectory(McpSettings settings)

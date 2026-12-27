@@ -428,6 +428,15 @@ public sealed class McpApplicationContext
 
         try
         {
+            _bridge.Dispose();
+        }
+        catch
+        {
+            // ignore bridge disposal failures during exit
+        }
+
+        try
+        {
             if (_form is not null)
             {
                 _form.CloseForExit();

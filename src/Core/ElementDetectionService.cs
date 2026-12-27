@@ -350,6 +350,7 @@ public sealed class ElementDetectionService : IDisposable
     private string? _detectorKey;
     private int _writesSinceDiskPrune;
     private int _pruneMaxFiles;
+    private int _pruneRunning;
     private bool _diskCacheWarningLogged;
     private bool _disposed;
 
@@ -526,17 +527,18 @@ public sealed class ElementDetectionService : IDisposable
 
         // Fast path: the live viewer/capture layer often asks for the same frame sequence more
         // than once, so avoid hashing the pixel buffer when the frame identity already matches.
+        bool cacheEnabled = settings.ElementCacheEnabled;
         string frameKey = string.Join(
             "|", "v" + CacheFormatVersion, "frame", connectionId, frame.FrameSequence,
             geometry, modelStamp, parameters);
-        if (TryGetMemory(frameKey, out ElementContent? memoryHit))
+        if (cacheEnabled && TryGetMemory(frameKey, out ElementContent? memoryHit))
         {
             return (memoryHit, true);
         }
 
         string? cacheDirectory = null;
         string? diskKey = null;
-        if (settings.ElementCacheEnabled)
+        if (cacheEnabled)
         {
             try
             {
@@ -586,15 +588,18 @@ public sealed class ElementDetectionService : IDisposable
             FullHeight = frame.FullHeight,
         };
 
-        RememberMemory(frameKey, content);
-        if (cacheDirectory is not null && diskKey is not null)
+        if (cacheEnabled)
         {
-            RememberMemory(diskKey, content);
-            TryWriteDiskCache(
-                cacheDirectory,
-                diskKey,
-                content,
-                NormalizeElementCacheMaxFiles(settings.ElementCacheMaxFiles));
+            RememberMemory(frameKey, content);
+            if (cacheDirectory is not null && diskKey is not null)
+            {
+                RememberMemory(diskKey, content);
+                TryWriteDiskCache(
+                    cacheDirectory,
+                    diskKey,
+                    content,
+                    NormalizeElementCacheMaxFiles(settings.ElementCacheMaxFiles));
+            }
         }
 
         return (content, false);
@@ -788,7 +793,20 @@ public sealed class ElementDetectionService : IDisposable
             if (limitChanged || Interlocked.Increment(ref _writesSinceDiskPrune) >= pruneInterval)
             {
                 Interlocked.Exchange(ref _writesSinceDiskPrune, 0);
-                PruneDiskCache(directory, maxFiles);
+                if (Interlocked.CompareExchange(ref _pruneRunning, 1, 0) == 0)
+                {
+                    ThreadPool.QueueUserWorkItem(_ =>
+                    {
+                        try
+                        {
+                            PruneDiskCache(directory, maxFiles);
+                        }
+                        finally
+                        {
+                            Interlocked.Exchange(ref _pruneRunning, 0);
+                        }
+                    });
+                }
             }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or

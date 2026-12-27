@@ -1,8 +1,10 @@
 using System.ComponentModel;
 using System.Diagnostics;
+using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
+using Microsoft.Win32;
 
 namespace LingoControl.Core;
 
@@ -967,11 +969,12 @@ public static class InputAutomationService
 
     public static int? Launch(string target, string? arguments, string? workingDirectory)
     {
+        string resolvedTarget = ResolveLaunchTarget(target);
         try
         {
             var psi = new ProcessStartInfo
             {
-                FileName = target,
+                FileName = resolvedTarget,
                 Arguments = arguments ?? string.Empty,
                 WorkingDirectory = string.IsNullOrWhiteSpace(workingDirectory) ? string.Empty : workingDirectory,
                 UseShellExecute = true,
@@ -980,10 +983,162 @@ public static class InputAutomationService
             Thread.Sleep(250);
             return process?.Id;
         }
+        catch (Win32Exception ex)
+        {
+            string hint = string.Equals(resolvedTarget, target, StringComparison.Ordinal) &&
+                          !Path.IsPathRooted(resolvedTarget) && !resolvedTarget.Contains('\\') &&
+                          !resolvedTarget.Contains('/')
+                ? "。请确认程序已安装并已加入 PATH，或在 target 中使用完整路径（例如从开始菜单快捷方式属性查看）"
+                : string.Empty;
+            throw new LingoException($"启动失败：{ex.Message}{hint}");
+        }
         catch (Exception ex)
         {
             throw new LingoException($"启动失败：{ex.Message}");
         }
+    }
+
+    /// <summary>
+    /// Resolves bare executable names such as <c>winword.exe</c> through Windows App Paths,
+    /// PATH and the Windows directory before falling back to ShellExecute.
+    /// </summary>
+    public static string ResolveLaunchTarget(string target)
+    {
+        string trimmed = (target ?? string.Empty).Trim().Trim('"');
+        if (trimmed.Length == 0)
+        {
+            return trimmed;
+        }
+
+        if (Path.IsPathRooted(trimmed) ||
+            trimmed.Contains('\\') ||
+            trimmed.Contains('/') ||
+            trimmed.Contains(':'))
+        {
+            return trimmed;
+        }
+
+        string? appPath = TryResolveAppPath(trimmed);
+        if (!string.IsNullOrWhiteSpace(appPath) && File.Exists(appPath))
+        {
+            return appPath;
+        }
+
+        if (!trimmed.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+        {
+            appPath = TryResolveAppPath(trimmed + ".exe");
+            if (!string.IsNullOrWhiteSpace(appPath) && File.Exists(appPath))
+            {
+                return appPath;
+            }
+        }
+
+        string? pathMatch = TryResolveFromPath(trimmed);
+        if (pathMatch is not null)
+        {
+            return pathMatch;
+        }
+
+        if (!trimmed.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+        {
+            pathMatch = TryResolveFromPath(trimmed + ".exe");
+            if (pathMatch is not null)
+            {
+                return pathMatch;
+            }
+        }
+
+        return trimmed;
+    }
+
+    private static string? TryResolveAppPath(string fileName)
+    {
+        string[] subKeys =
+        {
+            @"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\" + fileName,
+            @"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\App Paths\" + fileName,
+        };
+        RegistryKey[] roots = { Registry.LocalMachine, Registry.CurrentUser };
+        foreach (RegistryKey root in roots)
+        {
+            foreach (string subKey in subKeys)
+            {
+                try
+                {
+                    using RegistryKey? key = root.OpenSubKey(subKey);
+                    if (key is null)
+                    {
+                        continue;
+                    }
+
+                    string? value = key.GetValue(null) as string;
+                    if (!string.IsNullOrWhiteSpace(value))
+                    {
+                        string candidate = value.Trim().Trim('"');
+                        if (File.Exists(candidate))
+                        {
+                            return candidate;
+                        }
+                    }
+
+                    string? directory = key.GetValue("Path") as string;
+                    if (!string.IsNullOrWhiteSpace(directory))
+                    {
+                        string candidate = Path.Combine(directory.Trim().Trim('"'), fileName);
+                        if (File.Exists(candidate))
+                        {
+                            return candidate;
+                        }
+                    }
+                }
+                catch
+                {
+                    // Registry lookup is best-effort.
+                }
+            }
+        }
+
+        return null;
+    }
+
+    private static string? TryResolveFromPath(string fileName)
+    {
+        var directories = new List<string>();
+        string? pathEnv = Environment.GetEnvironmentVariable("PATH");
+        if (!string.IsNullOrWhiteSpace(pathEnv))
+        {
+            directories.AddRange(pathEnv.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
+        }
+
+        string systemDirectory = Environment.SystemDirectory;
+        if (!string.IsNullOrWhiteSpace(systemDirectory))
+        {
+            directories.Add(systemDirectory);
+        }
+
+        string windowsDirectory = Environment.GetFolderPath(Environment.SpecialFolder.Windows);
+        if (!string.IsNullOrWhiteSpace(windowsDirectory))
+        {
+            directories.Add(windowsDirectory);
+        }
+
+        foreach (string directory in directories.Distinct(StringComparer.OrdinalIgnoreCase))
+        {
+            try
+            {
+                string candidate = Path.Combine(directory, fileName);
+                if (File.Exists(candidate))
+                {
+                    return candidate;
+                }
+            }
+            catch
+            {
+                // Ignore malformed PATH entries.
+            }
+        }
+
+        return null;
     }
 
     private static WindowMatchInfo DescribeWindow(IntPtr hwnd, bool foreground)

@@ -84,7 +84,7 @@ lingo-cli --version
 | --- | --- |
 | `windows` | `process`、`title`、`class`/`className`、`all`/`includeAll` |
 | `focus` | 窗口选择器、`timeout`、`poll` |
-| `launch` | `target`、`args`（字符串或数组）、`cwd`、`waitProcess`、`waitTitle`、`focus`（默认 `true`，等待到窗口后自动前台聚焦）、`timeout`、`poll` |
+| `launch` | `target`（支持 `winword.exe` 等程序名，按 App Paths/PATH/Windows 目录解析，也支持完整路径）、`args`（字符串或数组）、`cwd`、`waitProcess`、`waitTitle`、`focus`（默认 `true`，等待到窗口后自动前台聚焦）、`timeout`、`poll` |
 | `close` / `minimize` / `maximize` / `restore` | 窗口选择器、`timeout`、`poll` |
 | `window-move` / `window-resize` | 窗口选择器；`x`,`y` 或 `width`,`height` |
 | `cursor` | 无字段获取光标位置；或 `x`,`y` 移动光标 |

@@ -196,12 +196,40 @@ public static partial class Program
         return new ImageRegion(x, y, width, height);
     }
 
+    private static readonly object SettingsCacheSync = new();
+    private static string _settingsCachePath = string.Empty;
+    private static DateTime _settingsCacheWriteUtc = DateTime.MinValue;
+    private static AppSettings? _settingsCache;
+
     private static AppSettings LoadSettings()
     {
+        string settingsPath = AppPaths.SettingsFile;
+        DateTime writeUtc = DateTime.MinValue;
+        try
+        {
+            if (File.Exists(settingsPath))
+            {
+                writeUtc = File.GetLastWriteTimeUtc(settingsPath);
+            }
+        }
+        catch
+        {
+            writeUtc = DateTime.MinValue;
+        }
+
+        lock (SettingsCacheSync)
+        {
+            if (_settingsCache is not null &&
+                string.Equals(_settingsCachePath, settingsPath, StringComparison.OrdinalIgnoreCase) &&
+                _settingsCacheWriteUtc == writeUtc)
+            {
+                return _settingsCache.Clone();
+            }
+        }
+
         AppSettings settings = new();
         try
         {
-            string settingsPath = AppPaths.SettingsFile;
             if (File.Exists(settingsPath))
             {
                 AppSettings? loaded = JsonSerializer.Deserialize<AppSettings>(
@@ -234,6 +262,13 @@ public static partial class Program
         if (string.Equals(settings.OcrDefaultLanguage, "auto", StringComparison.OrdinalIgnoreCase))
         {
             settings.OcrDefaultLanguage = string.Empty;
+        }
+
+        lock (SettingsCacheSync)
+        {
+            _settingsCachePath = settingsPath;
+            _settingsCacheWriteUtc = writeUtc;
+            _settingsCache = settings.Clone();
         }
 
         return settings;

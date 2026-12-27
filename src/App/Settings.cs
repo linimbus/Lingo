@@ -48,6 +48,11 @@ public sealed class AppSettings
 
     /// <summary>Default OCR language tag used when a command omits language; empty/auto = system profile.</summary>
     public string OcrDefaultLanguage { get; set; } = string.Empty;
+
+    public AppSettings Clone()
+    {
+        return (AppSettings)MemberwiseClone();
+    }
 }
 
 public static class JsonDefaults

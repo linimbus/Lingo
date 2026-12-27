@@ -57,7 +57,6 @@ public sealed class McpServerHost : IAsyncDisposable
             throw new InvalidOperationException($"端口无效：{settings.Port}");
         }
 
-        McpSettingsStore.ApplyCliSettings(settings);
         _bridge.UpdateSettings(settings);
 
         var builder = WebApplication.CreateSlimBuilder();

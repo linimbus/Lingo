@@ -17,7 +17,7 @@ public static partial class Program
         }
     }
 
-    private readonly struct StepArgs
+    private sealed class StepArgs
     {
         private static readonly HashSet<string> RootOnlyKeys = new(StringComparer.OrdinalIgnoreCase)
         {
@@ -27,14 +27,16 @@ public static partial class Program
         };
 
         private readonly JsonElement _element;
-        private readonly JsonElement _fallback;
         private readonly string _context;
+        private readonly Dictionary<string, JsonElement>? _properties;
+        private readonly Dictionary<string, JsonElement>? _fallbackProperties;
 
         public StepArgs(JsonElement element, string context, JsonElement fallback = default)
         {
             _element = element;
-            _fallback = fallback;
             _context = context;
+            _properties = BuildPropertyIndex(element);
+            _fallbackProperties = BuildPropertyIndex(fallback);
         }
 
         public JsonElement Raw => _element;
@@ -42,46 +44,47 @@ public static partial class Program
 
         public bool TryGetValue(out JsonElement value, params string[] names)
         {
-            if (TryGetProperty(_element, names, out value))
-            {
-                return true;
-            }
-
-            if (_fallback.ValueKind == JsonValueKind.Object &&
-                !(names.Length > 0 && RootOnlyKeys.Contains(names[0])) &&
-                TryGetProperty(_fallback, names, out value))
-            {
-                return true;
-            }
-
-            value = default;
-            return false;
-        }
-
-        private static bool TryGetProperty(JsonElement element, string[] names, out JsonElement value)
-        {
-            if (element.ValueKind == JsonValueKind.Object)
+            if (_properties is not null)
             {
                 foreach (string name in names)
                 {
-                    if (element.TryGetProperty(name, out value))
+                    if (_properties.TryGetValue(name, out value))
                     {
                         return true;
                     }
+                }
+            }
 
-                    foreach (JsonProperty property in element.EnumerateObject())
+            if (_fallbackProperties is not null &&
+                !(names.Length > 0 && RootOnlyKeys.Contains(names[0])))
+            {
+                foreach (string name in names)
+                {
+                    if (_fallbackProperties.TryGetValue(name, out value))
                     {
-                        if (string.Equals(property.Name, name, StringComparison.OrdinalIgnoreCase))
-                        {
-                            value = property.Value;
-                            return true;
-                        }
+                        return true;
                     }
                 }
             }
 
             value = default;
             return false;
+        }
+
+        private static Dictionary<string, JsonElement>? BuildPropertyIndex(JsonElement element)
+        {
+            if (element.ValueKind != JsonValueKind.Object)
+            {
+                return null;
+            }
+
+            var index = new Dictionary<string, JsonElement>(StringComparer.OrdinalIgnoreCase);
+            foreach (JsonProperty property in element.EnumerateObject())
+            {
+                index.TryAdd(property.Name, property.Value);
+            }
+
+            return index;
         }
 
         public bool Has(params string[] names)
@@ -349,21 +352,37 @@ public static partial class Program
 
     private sealed class GuiChainContext : IDisposable
     {
+        private readonly ElementDetectionService? _sharedElementService;
         private ElementDetectionService? _elementService;
+        private AppSettings? _baseSettings;
+
+        public GuiChainContext(ElementDetectionService? sharedElementService = null)
+        {
+            _sharedElementService = sharedElementService;
+        }
+
+        public AppSettings GetBaseSettings()
+        {
+            return _baseSettings ??= LoadSettings();
+        }
 
         public ElementDetectionService GetElementService()
         {
-            return _elementService ??= new ElementDetectionService();
+            return _sharedElementService ?? (_elementService ??= new ElementDetectionService());
         }
 
         public void Dispose()
         {
-            _elementService?.Dispose();
+            if (_sharedElementService is null)
+            {
+                _elementService?.Dispose();
+            }
+
             _elementService = null;
         }
     }
 
-    private static readonly string[] RootAllowedKeys =
+    private static readonly HashSet<string> RootAllowedKeys = new(StringComparer.OrdinalIgnoreCase)
     {
         "dataDir", "dryRun", "output", "compact", "stopOnError",
         "delayBetweenMs", "defaultDelayMs", "timeoutMs",
@@ -375,10 +394,9 @@ public static partial class Program
 
     private static void ValidateRootKeys(JsonElement root)
     {
-        var allowed = new HashSet<string>(RootAllowedKeys, StringComparer.OrdinalIgnoreCase);
         foreach (JsonProperty property in root.EnumerateObject())
         {
-            if (!allowed.Contains(property.Name))
+            if (!RootAllowedKeys.Contains(property.Name))
             {
                 throw new CliUsageException($"未知顶层字段：{property.Name}");
             }
@@ -431,20 +449,6 @@ public static partial class Program
         }
 
         return set;
-    }
-
-    private static void WaitWithToken(int ms, CancellationToken token)
-    {
-        if (ms <= 0)
-        {
-            token.ThrowIfCancellationRequested();
-            return;
-        }
-
-        if (token.WaitHandle.WaitOne(ms))
-        {
-            token.ThrowIfCancellationRequested();
-        }
     }
 
     private static bool IsDangerousKeyCombo(string keys)
@@ -554,7 +558,8 @@ public static partial class Program
         }
     }
 
-    private static async Task<ChainExecution> ExecuteChainAsync(string jsonText, CancellationToken externalToken)
+    private static async Task<ChainExecution> ExecuteChainAsync(
+        string jsonText, CancellationToken externalToken, ElementDetectionService? sharedElementService = null)
     {
         if (string.IsNullOrWhiteSpace(jsonText))
         {
@@ -664,7 +669,7 @@ public static partial class Program
             try
             {
                 var stepResults = new JsonArray();
-                using var context = new GuiChainContext();
+                using var context = new GuiChainContext(sharedElementService);
                 bool allOk = true;
                 int completed = 0;
                 int index = 0;
@@ -737,7 +742,7 @@ public static partial class Program
                         {
                             if (delayBefore > 0)
                             {
-                                WaitWithToken(delayBefore, token);
+                                await Task.Delay(delayBefore, token).ConfigureAwait(false);
                             }
 
                             ValidateStepForeground(step);
@@ -747,7 +752,7 @@ public static partial class Program
 
                         if (!stepDryRun && delayAfter > 0)
                         {
-                            WaitWithToken(delayAfter, token);
+                            await Task.Delay(delayAfter, token).ConfigureAwait(false);
                         }
                     }
                     catch (OperationCanceledException)
@@ -842,7 +847,7 @@ public static partial class Program
             case "focus":
                 return GuiStepFocus(step, dryRun, token);
             case "launch":
-                return GuiStepLaunch(step, dryRun, token);
+                return await GuiStepLaunchAsync(step, dryRun, token).ConfigureAwait(false);
             case "close":
             case "minimize":
             case "maximize":
@@ -884,15 +889,15 @@ public static partial class Program
             case "paste":
                 return GuiStepPaste(step, dryRun);
             case "wait":
-                return GuiStepWait(step, dryRun, token);
+                return await GuiStepWaitAsync(step, dryRun, token).ConfigureAwait(false);
             case "wait-for":
                 return await GuiStepWaitForAsync(step, dryRun, token, context).ConfigureAwait(false);
             case "screenshot":
                 return GuiStepScreenshot(step, dryRun, token);
             case "ocr":
-                return await GuiStepOcrAsync(step, dryRun, token).ConfigureAwait(false);
+                return await GuiStepOcrAsync(step, dryRun, token, context).ConfigureAwait(false);
             case "find-text":
-                return await GuiStepFindTextAsync(step, dryRun, token).ConfigureAwait(false);
+                return await GuiStepFindTextAsync(step, dryRun, token, context).ConfigureAwait(false);
             case "elements":
                 return await GuiStepElementsAsync(step, dryRun, token, context, requireFilter: false).ConfigureAwait(false);
             case "find-element":
@@ -900,7 +905,7 @@ public static partial class Program
             case "analyze":
                 return await GuiStepAnalyzeAsync(step, dryRun, token, context).ConfigureAwait(false);
             case "info":
-                return GuiStepInfo(step);
+                return GuiStepInfo(step, context);
             default:
                 throw new CliUsageException($"{step.Context}: 未知动作 '{action}'。");
         }
@@ -920,6 +925,20 @@ public static partial class Program
         (process, title, cls, hwnd) = GetWindowSelector(step);
         return !string.IsNullOrWhiteSpace(process) || !string.IsNullOrWhiteSpace(title) ||
             !string.IsNullOrWhiteSpace(cls) || hwnd.HasValue;
+    }
+
+    private static void WaitWithToken(int ms, CancellationToken token)
+    {
+        if (ms <= 0)
+        {
+            token.ThrowIfCancellationRequested();
+            return;
+        }
+
+        if (token.WaitHandle.WaitOne(ms))
+        {
+            token.ThrowIfCancellationRequested();
+        }
     }
 
     private static WindowMatchInfo WaitForWindowInfo(StepArgs step, int defaultTimeoutMs, CancellationToken token = default)
@@ -981,7 +1000,7 @@ public static partial class Program
         return new JsonObject { ["window"] = WindowToNode(info) };
     }
 
-    private static JsonObject GuiStepLaunch(StepArgs step, bool dryRun, CancellationToken token)
+    private static async Task<JsonObject> GuiStepLaunchAsync(StepArgs step, bool dryRun, CancellationToken token)
     {
         string target = step.RequireString("target");
         string? extraArgs = null;
@@ -1047,7 +1066,7 @@ public static partial class Program
                     throw new LingoException($"已启动目标，但等待窗口超时（{timeout}ms）。");
                 }
 
-                WaitWithToken((int)Math.Min(poll, Math.Max(1, timeout - elapsed)), token);
+                await Task.Delay((int)Math.Min(poll, Math.Max(1, timeout - elapsed)), token).ConfigureAwait(false);
             }
         }
 
@@ -1581,12 +1600,12 @@ public static partial class Program
         };
     }
 
-    private static JsonObject GuiStepWait(StepArgs step, bool dryRun, CancellationToken token)
+    private static async Task<JsonObject> GuiStepWaitAsync(StepArgs step, bool dryRun, CancellationToken token)
     {
         int ms = step.RequireInt("ms", 0, 120000);
-        if (!dryRun)
+        if (!dryRun && ms > 0)
         {
-            WaitWithToken(ms, token);
+            await Task.Delay(ms, token).ConfigureAwait(false);
         }
 
         return new JsonObject { ["ms"] = ms };
@@ -1726,7 +1745,7 @@ public static partial class Program
         bool gone = step.GetBool("gone");
         string screenSelection = ResolveScreenSelection(step);
         ImageRegion? region = ParseRegionElement(step);
-        AppSettings settings = PrepareVisualSettings(step);
+        AppSettings settings = PrepareVisualSettings(step, context);
         settings.ElementCacheEnabled = false;
         settings.OcrCacheEnabled = false;
         string? language = ResolveLanguage(step.GetString("language", "languageTag"), settings);
@@ -1854,9 +1873,9 @@ public static partial class Program
         }
     }
 
-    private static AppSettings PrepareVisualSettings(StepArgs step)
+    private static AppSettings PrepareVisualSettings(StepArgs step, GuiChainContext context)
     {
-        AppSettings settings = LoadSettings();
+        AppSettings settings = context.GetBaseSettings().Clone();
         string? model = step.GetString("model");
         if (!string.IsNullOrWhiteSpace(model))
         {
@@ -2182,10 +2201,11 @@ public static partial class Program
         return result;
     }
 
-    private static async Task<JsonObject> GuiStepOcrAsync(StepArgs step, bool dryRun, CancellationToken token)
+    private static async Task<JsonObject> GuiStepOcrAsync(
+        StepArgs step, bool dryRun, CancellationToken token, GuiChainContext context)
     {
         VisualOptions options = ParseVisualOptions(step);
-        AppSettings settings = PrepareVisualSettings(step);
+        AppSettings settings = PrepareVisualSettings(step, context);
         string? language = ResolveLanguage(step.GetString("language", "languageTag"), settings);
         if (dryRun)
         {
@@ -2214,10 +2234,10 @@ public static partial class Program
     }
 
     private static async Task<JsonObject> GuiStepFindTextAsync(
-        StepArgs step, bool dryRun, CancellationToken token)
+        StepArgs step, bool dryRun, CancellationToken token, GuiChainContext context)
     {
         VisualOptions options = ParseVisualOptions(step);
-        AppSettings settings = PrepareVisualSettings(step);
+        AppSettings settings = PrepareVisualSettings(step, context);
         string? language = ResolveLanguage(step.GetString("language", "languageTag"), settings);
         string query = step.RequireString("query");
         string matchMode = (step.GetString("matchMode", "match-mode") ?? "contains").Trim().ToLowerInvariant();
@@ -2286,7 +2306,7 @@ public static partial class Program
         StepArgs step, bool dryRun, CancellationToken token, GuiChainContext context, bool requireFilter)
     {
         VisualOptions options = ParseVisualOptions(step);
-        AppSettings settings = PrepareVisualSettings(step);
+        AppSettings settings = PrepareVisualSettings(step, context);
         string? language = ResolveLanguage(step.GetString("language", "languageTag"), settings);
         bool fusion = step.GetBool("fusion", true) && !step.GetBool("noFusion");
         string? label = step.GetString("label");
@@ -2415,7 +2435,7 @@ public static partial class Program
         StepArgs step, bool dryRun, CancellationToken token, GuiChainContext context)
     {
         VisualOptions options = ParseVisualOptions(step);
-        AppSettings settings = PrepareVisualSettings(step);
+        AppSettings settings = PrepareVisualSettings(step, context);
         string? language = ResolveLanguage(step.GetString("language", "languageTag"), settings);
         bool ocrFlag = step.GetBool("ocr");
         bool elementsFlag = step.GetBool("elements");
@@ -2502,9 +2522,9 @@ public static partial class Program
         return result;
     }
 
-    private static JsonObject GuiStepInfo(StepArgs step)
+    private static JsonObject GuiStepInfo(StepArgs step, GuiChainContext context)
     {
-        AppSettings settings = PrepareVisualSettings(step);
+        AppSettings settings = PrepareVisualSettings(step, context);
         string? modelPath = null;
         string? modelError = null;
         try

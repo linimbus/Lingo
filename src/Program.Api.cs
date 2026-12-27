@@ -20,11 +20,13 @@ public static partial class Program
     /// Console output is never written; callers receive the serialized JSON result and exit code.
     /// </summary>
     public static async Task<ChainJsonResult> RunChainJsonAsync(
-        string jsonText, CancellationToken cancellationToken = default)
+        string jsonText, CancellationToken cancellationToken = default,
+        ElementDetectionService? sharedElementService = null)
     {
         try
         {
-            ChainExecution execution = await ExecuteChainAsync(jsonText, cancellationToken).ConfigureAwait(false);
+            ChainExecution execution = await ExecuteChainAsync(
+                jsonText, cancellationToken, sharedElementService).ConfigureAwait(false);
             bool ok = execution.Result["ok"]?.GetValue<bool>() == true;
             string json = execution.Result.ToJsonString(
                 execution.Compact ? JsonDefaults.Compact : JsonDefaults.Options);

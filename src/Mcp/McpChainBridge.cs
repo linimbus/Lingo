@@ -1,12 +1,14 @@
 using LingoCli;
+using LingoControl.Core;
 
 namespace LingoMcp;
 
-/// <summary>Serializes MCP action-chain calls and keeps the configured data directory active.</summary>
-public sealed class McpChainBridge
+/// <summary>Serializes MCP action-chain calls and keeps reusable vision services alive across chains.</summary>
+public sealed class McpChainBridge : IDisposable
 {
     private readonly McpSettingsStore _store;
     private readonly SemaphoreSlim _gate = new(1, 1);
+    private readonly ElementDetectionService _elementService = new();
     private McpSettings _settings;
 
     public McpChainBridge(McpSettingsStore store, McpSettings settings)
@@ -17,8 +19,16 @@ public sealed class McpChainBridge
 
     public void UpdateSettings(McpSettings settings)
     {
-        _settings = settings.Clone();
-        McpSettingsStore.ApplyCliSettings(_settings);
+        _gate.Wait();
+        try
+        {
+            _settings = settings.Clone();
+            McpSettingsStore.ApplyCliSettings(_settings);
+        }
+        finally
+        {
+            _gate.Release();
+        }
     }
 
     public async Task<ChainJsonResult> RunAsync(string jsonText, CancellationToken cancellationToken = default)
@@ -29,7 +39,8 @@ public sealed class McpChainBridge
             McpSettingsStore.ConfigureDataDirectory(_settings);
             try
             {
-                return await LingoCli.Program.RunChainJsonAsync(jsonText, cancellationToken).ConfigureAwait(false);
+                return await LingoCli.Program.RunChainJsonAsync(
+                    jsonText, cancellationToken, _elementService).ConfigureAwait(false);
             }
             finally
             {
@@ -40,6 +51,12 @@ public sealed class McpChainBridge
         {
             _gate.Release();
         }
+    }
+
+    public void Dispose()
+    {
+        _elementService.Dispose();
+        _gate.Dispose();
     }
 
     /// <summary>Acquires exclusive access so updates never overwrite files during a chain.</summary>

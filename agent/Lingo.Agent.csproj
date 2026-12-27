@@ -9,7 +9,7 @@
     <LangVersion>latest</LangVersion>
     <AssemblyName>lingo-agent</AssemblyName>
     <RootNamespace>LingoAgent</RootNamespace>
-    <Version>1.3.2</Version>
+    <Version>1.3.3</Version>
     <Product>LinGo Agent</Product>
     <AssemblyTitle>LinGo Agent</AssemblyTitle>
     <Company>LingoControl</Company>
