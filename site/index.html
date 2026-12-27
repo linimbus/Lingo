@@ -3,12 +3,12 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="lingo-cli：面向 AI Agent 的 Windows 本地视觉 GUI 自动化命令行工具，以统一 JSON 动作链连接屏幕感知与桌面操作。">
+  <meta name="description" content="lingo-cli：面向 AI Agent 的 Windows 本地视觉 GUI 自动化 CLI 与 MCP 服务，以统一 JSON 动作链连接屏幕感知与桌面操作。">
   <meta name="theme-color" content="#070b14">
-  <meta property="og:title" content="lingo-cli · 本地视觉 GUI 自动化 CLI">
-  <meta property="og:description" content="面向 AI Agent 的 Windows 本地视觉 GUI 自动化命令行工具，本地完成从看见到执行的闭环。">
+  <meta property="og:title" content="lingo-cli · 本地视觉 GUI 自动化 CLI 与 MCP 服务">
+  <meta property="og:description" content="面向 AI Agent 的 Windows 本地视觉 GUI 自动化 CLI 与常驻 MCP 服务，本地完成从看见到执行的闭环。">
   <meta property="og:type" content="website">
-  <title>lingo-cli · 本地视觉 GUI 自动化 CLI</title>
+  <title>lingo-cli · 本地视觉 GUI 自动化 CLI 与 MCP 服务</title>
   <link rel="icon" href="./favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="./styles.css">
   <script src="./app.js" defer></script>
@@ -31,6 +31,7 @@
       <div class="nav-links">
         <a href="#strengths" data-i18n="nav.strengths">项目特点</a>
         <a href="#workflow" data-i18n="nav.workflow">工作方式</a>
+        <a href="#mcp" data-i18n="nav.mcp">MCP 服务</a>
         <a href="#download" data-i18n="nav.download">下载</a>
         <a href="https://github.com/linimbus/Lingo" target="_blank" rel="noopener">GitHub</a>
       </div>
@@ -51,8 +52,8 @@
             <span data-i18n="hero.eyebrow">Windows · 本地优先 · 为 AI Agent 而生</span>
           </p>
           <h1>lingo-cli</h1>
-          <p class="hero-sub" data-i18n="hero.sub">面向 AI Agent 的 Windows 本地视觉 GUI 自动化命令行工具。</p>
-          <p class="hero-desc" data-i18n="hero.desc">把屏幕感知、界面理解与鼠标键盘操作收进同一条 JSON 动作链，在本地完成从看见到执行的闭环。</p>
+          <p class="hero-sub" data-i18n="hero.sub">面向 AI Agent 的 Windows 本地视觉 GUI 自动化 CLI 与 MCP 服务。</p>
+          <p class="hero-desc" data-i18n="hero.desc">既可命令行调用，也能作为常驻 MCP 服务接入 AI 客户端；把屏幕感知、界面理解与鼠标键盘操作收进同一条 JSON 动作链，在本地完成从看见到执行的闭环。</p>
 
           <div class="hero-actions">
             <a class="btn btn-primary" href="https://github.com/linimbus/Lingo/releases/latest" target="_blank" rel="noopener">
@@ -70,6 +71,7 @@
             <li data-i18n="hero.badge1">完全本地运行</li>
             <li data-i18n="hero.badge2">无需云端 API</li>
             <li data-i18n="hero.badge3">统一 JSON 输入</li>
+            <li data-i18n="hero.badge4">内置 MCP 服务</li>
           </ul>
         </div>
 
@@ -212,7 +214,7 @@
         <div class="chain-banner">
           <div class="chain-item">
             <span class="chain-title" data-i18n="chain.input">统一 JSON 入口</span>
-            <span class="chain-sub" data-i18n="chain.inputSub">actions.json 或 stdin</span>
+            <span class="chain-sub" data-i18n="chain.inputSub">actions.json、stdin 或 MCP</span>
           </div>
           <span class="chain-arrow" aria-hidden="true">→</span>
           <div class="chain-item">
@@ -228,13 +230,135 @@
       </div>
     </section>
 
+    <section class="section" id="mcp">
+      <div class="container">
+        <div class="mcp-shell">
+          <div class="mcp-main">
+            <header class="section-head mcp-head">
+              <p class="section-kicker" data-i18n="mcp.kicker">MCP 服务</p>
+              <h2 data-i18n="mcp.title">同一套能力，常驻接入 AI 客户端</h2>
+              <p data-i18n="mcp.lead">独立打包的 lingo-mcp 把本地视觉与 GUI 自动化能力封装成常驻 HTTP MCP 服务，输入输出与 CLI 完全一致。</p>
+            </header>
+
+            <div class="mcp-features">
+              <article class="mcp-feature">
+                <div class="mcp-feature-icon" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M8 6 3 12l5 6M16 6l5 6-5 6M13.5 4l-3 16"></path>
+                  </svg>
+                </div>
+                <h3 data-i18n="mcp.f1.title">与 CLI 完全一致的 JSON</h3>
+                <p data-i18n="mcp.f1.desc">工具 lingo_run_chain 直接接收 CLI 动作链根对象，返回相同的 JSON 结果与步骤状态。</p>
+              </article>
+
+              <article class="mcp-feature">
+                <div class="mcp-feature-icon" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                    <rect x="3" y="4" width="18" height="6" rx="2"></rect>
+                    <rect x="3" y="14" width="18" height="6" rx="2"></rect>
+                    <path d="M7 7h.01M7 17h.01"></path>
+                  </svg>
+                </div>
+                <h3 data-i18n="mcp.f2.title">常驻 Streamable HTTP</h3>
+                <p data-i18n="mcp.f2.desc">提供 POST /mcp 的 JSON-RPC 2.0 接口，支持 initialize、tools/list 与 tools/call，服务可长期运行。</p>
+              </article>
+
+              <article class="mcp-feature">
+                <div class="mcp-feature-icon" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                    <rect x="5" y="10" width="14" height="10" rx="2"></rect>
+                    <path d="M8 10V7a4 4 0 0 1 8 0v3M12 14v2"></path>
+                  </svg>
+                </div>
+                <h3 data-i18n="mcp.f3.title">Basic / Token 认证</h3>
+                <p data-i18n="mcp.f3.desc">支持用户名 + 随机生成 Token，也兼容 Bearer Token；可绑定本地、0.0.0.0 / :: 或系统 IPv4/IPv6 地址。</p>
+              </article>
+
+              <article class="mcp-feature">
+                <div class="mcp-feature-icon" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M4 7h10M18 7h2M4 17h2M10 17h10"></path>
+                    <circle cx="16" cy="7" r="2"></circle>
+                    <circle cx="8" cy="17" r="2"></circle>
+                  </svg>
+                </div>
+                <h3 data-i18n="mcp.f4.title">简单设置界面，DPI 自适应</h3>
+                <p data-i18n="mcp.f4.desc">界面配置端口、认证、数据目录、缓存与更新；在 100%–250% 缩放下保持清晰可用。</p>
+              </article>
+
+              <article class="mcp-feature">
+                <div class="mcp-feature-icon" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                    <rect x="3" y="4" width="18" height="12" rx="2"></rect>
+                    <path d="M8 20h8M12 16v4"></path>
+                  </svg>
+                </div>
+                <h3 data-i18n="mcp.f5.title">托盘常驻与开机自启</h3>
+                <p data-i18n="mcp.f5.desc">运行时只显示托盘图标、不占用任务栏；关闭设置窗口后继续在后台提供 MCP 服务。</p>
+              </article>
+
+              <article class="mcp-feature">
+                <div class="mcp-feature-icon" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M12 3v6M9 6l3-3 3 3M12 21v-6M9 18l3 3 3-3"></path>
+                    <path d="M5.6 9.5a7 7 0 0 0 0 5M18.4 9.5a7 7 0 0 1 0 5"></path>
+                  </svg>
+                </div>
+                <h3 data-i18n="mcp.f6.title">自动更新与模型校验</h3>
+                <p data-i18n="mcp.f6.desc">从 GitHub Release 按版本号更新软件，按逐文件 SHA256 比对模型；检测到更新时托盘图标才显示绿色升级箭头。</p>
+              </article>
+            </div>
+          </div>
+
+          <div class="mcp-side">
+            <div class="terminal-card mcp-terminal" aria-hidden="true">
+              <div class="terminal-bar">
+                <span class="terminal-dots">
+                  <span></span><span></span><span></span>
+                </span>
+                <span class="terminal-title">MCP Client</span>
+              </div>
+              <pre class="code-block"><code>{
+  <span class="tok-key">"mcpServers"</span><span class="tok-punct">:</span> {
+    <span class="tok-key">"lingo"</span><span class="tok-punct">:</span> {
+      <span class="tok-key">"type"</span><span class="tok-punct">:</span> <span class="tok-str">"http"</span><span class="tok-punct">,</span>
+      <span class="tok-key">"url"</span><span class="tok-punct">:</span> <span class="tok-str">"http://127.0.0.1:8765/mcp"</span><span class="tok-punct">,</span>
+      <span class="tok-key">"headers"</span><span class="tok-punct">:</span> {
+        <span class="tok-key">"Authorization"</span><span class="tok-punct">:</span> <span class="tok-str">"Basic &lt;base64(lingo:token)&gt;"</span>
+      }
+    }
+  }
+}</code></pre>
+              <div class="flow-strip">
+                <span data-i18n="mcp.strip1">设置界面</span>
+                <i aria-hidden="true">→</i>
+                <span data-i18n="mcp.strip2">托盘常驻</span>
+                <i aria-hidden="true">→</i>
+                <span data-i18n="mcp.strip3">MCP 服务</span>
+              </div>
+            </div>
+
+            <div class="mcp-tags">
+              <span>POST /mcp</span>
+              <span>GET /health</span>
+              <span>JSON-RPC 2.0</span>
+              <span>Basic / Bearer</span>
+              <span data-i18n="mcp.tag.ip">IPv4 / IPv6</span>
+              <span data-i18n="mcp.tag.autostart">开机自启</span>
+              <span data-i18n="mcp.tag.update">自动更新</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
     <section class="section" id="download">
       <div class="container">
         <div class="download-panel">
           <div class="download-copy">
             <p class="section-kicker" data-i18n="download.kicker">获取项目</p>
             <h2 data-i18n="download.title">开始本地 GUI 自动化</h2>
-            <p data-i18n="download.lead">前往 GitHub Releases 获取最新发布的 CLI 与离线模型包。</p>
+            <p data-i18n="download.lead">前往 GitHub Releases 获取最新发布的 CLI、MCP 服务与离线模型包。</p>
             <div class="download-actions">
               <a class="btn btn-primary" href="https://github.com/linimbus/Lingo/releases/latest" target="_blank" rel="noopener">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -268,13 +392,28 @@
             <a class="download-card" href="https://github.com/linimbus/Lingo/releases/latest" target="_blank" rel="noopener">
               <span class="download-card-icon" aria-hidden="true">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                  <rect x="3" y="4" width="18" height="6" rx="2"></rect>
+                  <rect x="3" y="14" width="18" height="6" rx="2"></rect>
+                  <path d="M7 7h.01M7 17h.01"></path>
+                </svg>
+              </span>
+              <span class="download-card-body">
+                <strong data-i18n="download.mcp.title">lingo-mcp 服务</strong>
+                <span data-i18n="download.mcp.desc">常驻 MCP 服务，带设置界面与托盘运行</span>
+              </span>
+              <span class="download-card-arrow" aria-hidden="true">→</span>
+            </a>
+
+            <a class="download-card" href="https://github.com/linimbus/Lingo/releases/latest" target="_blank" rel="noopener">
+              <span class="download-card-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
                   <path d="m12 3 8 4.5v9L12 21l-8-4.5v-9L12 3Z"></path>
                   <path d="m4 7.5 8 4.5 8-4.5M12 12v9"></path>
                 </svg>
               </span>
               <span class="download-card-body">
                 <strong data-i18n="download.models.title">离线模型包</strong>
-                <span data-i18n="download.models.desc">图标与 UI 元素检测模型，与 CLI 搭配使用</span>
+                <span data-i18n="download.models.desc">图标与 UI 元素检测模型，与 CLI 或 MCP 搭配使用</span>
               </span>
               <span class="download-card-arrow" aria-hidden="true">→</span>
             </a>
