@@ -488,7 +488,6 @@ public partial class SettingsWindow : Wpf.Ui.Controls.FluentWindow
     {
         MaxStepsBox.Text = _config.MaxSteps.ToString(CultureInfo.InvariantCulture);
         MaxRetriesBox.Text = _config.MaxRetriesPerAction.ToString(CultureInfo.InvariantCulture);
-        MaxDurationBox.Text = _config.MaxDurationMinutes.ToString(CultureInfo.InvariantCulture);
         SaveScreenshotsBox.IsChecked = _config.SaveScreenshots;
         LoopGuardBox.IsChecked = _config.LoopGuardEnabled;
         VoiceLanguageBox.Text = _config.VoiceLanguage;
@@ -501,7 +500,6 @@ public partial class SettingsWindow : Wpf.Ui.Controls.FluentWindow
     {
         _config.MaxSteps = ClampInt(MaxStepsBox.Text, _config.MaxSteps, 1, 200);
         _config.MaxRetriesPerAction = ClampInt(MaxRetriesBox.Text, _config.MaxRetriesPerAction, 0, 10);
-        _config.MaxDurationMinutes = ClampInt(MaxDurationBox.Text, _config.MaxDurationMinutes, 1, 240);
         _config.SaveScreenshots = SaveScreenshotsBox.IsChecked == true;
         _config.LoopGuardEnabled = LoopGuardBox.IsChecked == true;
         _config.VoiceLanguage = VoiceLanguageBox.Text.Trim();

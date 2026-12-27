@@ -310,7 +310,7 @@ if (-not $SkipAgent) {
         Remove-Item -Recurse -Force (Join-Path $agentStageDir "Models")
     }
 
-    $agentRequired = @("lingo-agent.exe", "lingo-agent.dll", "README.md")
+    $agentRequired = @("lingo-agent.exe", "lingo-agent.dll", "README.md", "app.ico", "app.png")
     foreach ($name in $agentRequired) {
         $p = Join-Path $agentStageDir $name
         if (-not (Test-Path $p)) { throw "Agent publish is missing $name ($p)" }

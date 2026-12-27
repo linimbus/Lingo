@@ -95,6 +95,142 @@ try
             "general settings mismatch");
     });
 
+    Test("task_trajectory_compresses_verified_steps_and_keeps_lessons", () =>
+    {
+        var trajectory = new TaskTrajectory("打开记事本并输入 hello");
+        trajectory.RecordFailedAttempt(
+            new List<JsonObject>
+            {
+                new() { ["action"] = "click", ["x"] = 999, ["y"] = 1 },
+            },
+            "步骤1 click 失败：目标无效",
+            "动作执行失败");
+        trajectory.RecordSuccess(new List<JsonObject>
+        {
+            new() { ["action"] = "click", ["x"] = 100, ["y"] = 200 },
+            new() { ["action"] = "wait", ["ms"] = 300 },
+        });
+        trajectory.RecordSuccess(new List<JsonObject>
+        {
+            new() { ["action"] = "wait", ["ms"] = 200 },
+            new() { ["action"] = "type", ["text"] = "hello" },
+        });
+        trajectory.RecordFailedAttempt(
+            null,
+            "校验未通过：预期文本 “saved” 未出现",
+            "动作后校验未通过");
+
+        bool built = trajectory.TryBuildCandidate(out LearnedChainCandidate? candidate);
+        Assert(built && candidate is not null, "candidate should be built from verified steps");
+        Assert(candidate!.StepCount == 3, "wait steps should merge into one and failed steps should be excluded");
+        Assert(candidate.FailedAttempts == 2, "failed attempts should be counted");
+        Assert(candidate.Name.StartsWith("学习：", StringComparison.Ordinal), "candidate name prefix mismatch");
+        Assert(candidate.Summary.Contains("已剔除 2 次失败/重试") &&
+               candidate.Summary.Contains("纠错要点"), "candidate summary should include learned lessons");
+        Assert(!candidate.ChainJson.Contains("999"), "failed action must not appear in compressed chain");
+        Assert(candidate.ChainJson.Contains("\"ms\": 500"), "consecutive waits should be merged");
+        Assert(ActionChainMemoryStore.ValidateChainJson(candidate.ChainJson, out _, out JsonObject? chain, out _),
+            "candidate chain JSON should be valid");
+        JsonArray steps = chain!["steps"]!.AsArray();
+        Assert(steps.Count == 3 && JsonText.GetString(steps[2]!.AsObject(), "text") == "hello",
+            "compressed chain should preserve successful action order");
+    });
+
+    Test("task_trajectory_offer_rules", () =>
+    {
+        var single = new TaskTrajectory("单步任务");
+        single.RecordSuccess(new List<JsonObject> { new() { ["action"] = "click", ["x"] = 1, ["y"] = 2 } });
+        Assert(!single.TryBuildCandidate(out _), "single step without retries should not trigger an offer");
+        Assert(single.TryBuildCandidate(out LearnedChainCandidate? manualSingle, allowSingleStep: true) &&
+               manualSingle!.StepCount == 1, "user-triggered creation should allow a single successful step");
+
+        var saved = new TaskTrajectory("已用记忆的任务");
+        saved.RecordSuccess(new List<JsonObject>
+        {
+            new() { ["action"] = "click", ["x"] = 1, ["y"] = 2 },
+            new() { ["action"] = "type", ["text"] = "a" },
+        });
+        saved.MarkUsedExistingMemory();
+        Assert(!saved.TryBuildCandidate(out _), "tasks that used an existing memory should not re-offer");
+
+        var proposed = new TaskTrajectory("已提出记忆的任务");
+        proposed.RecordSuccess(new List<JsonObject>
+        {
+            new() { ["action"] = "click", ["x"] = 1, ["y"] = 2 },
+            new() { ["action"] = "type", ["text"] = "a" },
+        });
+        proposed.MarkMemorySaved();
+        Assert(!proposed.TryBuildCandidate(out _), "tasks that already saved a memory should not offer again");
+
+        var retried = new TaskTrajectory("重试任务");
+        retried.RecordFailedAttempt(null, "模型输出校验失败");
+        retried.RecordSuccess(new List<JsonObject> { new() { ["action"] = "click", ["x"] = 1, ["y"] = 2 } });
+        Assert(retried.TryBuildCandidate(out LearnedChainCandidate? candidate) && candidate!.StepCount == 1,
+            "retried task should offer even with a single successful step");
+        string snapshot = retried.ToJson();
+        TaskTrajectory restored = TaskTrajectory.FromJson(snapshot);
+        Assert(restored.TryBuildCandidate(out LearnedChainCandidate? restoredCandidate, allowSingleStep: true) &&
+               restoredCandidate!.StepCount == 1 && restoredCandidate.FailedAttempts == 1,
+            "saved trajectory snapshot should rebuild the same candidate");
+    });
+
+    Test("database_v2_migrates_session_context_columns", () =>
+    {
+        string dbPath = Path.Combine(tempRoot, "v2-migrate.db");
+        using (var connection = new SqliteConnection(new SqliteConnectionStringBuilder
+               {
+                   DataSource = dbPath,
+                   Mode = SqliteOpenMode.ReadWriteCreate,
+                   Pooling = false,
+               }.ToString()))
+        {
+            connection.Open();
+            using SqliteCommand command = connection.CreateCommand();
+            command.CommandText = """
+                CREATE TABLE sessions (
+                    id TEXT PRIMARY KEY NOT NULL,
+                    title TEXT NOT NULL,
+                    llm_profile_id TEXT NOT NULL,
+                    mcp_server_id TEXT NOT NULL,
+                    archived INTEGER NOT NULL DEFAULT 0,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    context_summary TEXT NOT NULL DEFAULT '',
+                    checkpoint_goal TEXT NOT NULL DEFAULT '',
+                    checkpoint_task_id TEXT NOT NULL DEFAULT '',
+                    checkpoint_step INTEGER NOT NULL DEFAULT 0,
+                    checkpoint_updated_at TEXT NULL
+                );
+                CREATE TABLE session_messages (
+                    id TEXT PRIMARY KEY NOT NULL,
+                    session_id TEXT NOT NULL,
+                    seq INTEGER NOT NULL,
+                    timestamp TEXT NOT NULL,
+                    role TEXT NOT NULL,
+                    content TEXT NOT NULL,
+                    screenshot_path TEXT NULL,
+                    FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE
+                );
+                PRAGMA user_version = 2;
+                """;
+            command.ExecuteNonQuery();
+        }
+
+        var store = new SessionStore(dbPath);
+        SessionRecord created = store.Create(new AgentConfig { DefaultLlmId = "l", DefaultMcpServerId = "m" }, "v2 会话");
+        created.ContextCompressedCount = 0;
+        created.LastTrajectoryJson = "{\"goal\":\"v2\"}";
+        store.Save(created);
+        SessionRecord? reloaded = new SessionStore(dbPath).Get(created.Id);
+        Assert(reloaded is not null && reloaded.LastTrajectoryJson.Contains("v2") &&
+               reloaded.ContextCompressedCount == 0, "v2 database should migrate session context columns");
+        using SqliteConnection check = AgentDatabase.Open(dbPath);
+        using SqliteCommand versionCommand = check.CreateCommand();
+        versionCommand.CommandText = "PRAGMA user_version;";
+        long version = Convert.ToInt64(versionCommand.ExecuteScalar() ?? 0L);
+        Assert(version == AgentDatabase.CurrentSchemaVersion, "database schema version should be upgraded");
+    });
+
     Test("session_store_sqlite_persistence", () =>
     {
         string dbPath = Path.Combine(tempRoot, "sessions.db");
@@ -126,8 +262,12 @@ try
                reloadedCreated.CheckpointUpdatedAt.HasValue, "checkpoint should persist in database");
 
         reloadedCreated.ContextSummary = "更新后的摘要";
+        reloadedCreated.ContextCompressedCount = 1;
+        reloadedCreated.LastTrajectoryJson = "{\"goal\":\"test\"}";
         store.Save(reloadedCreated);
-        Assert(store.Get(created.Id)!.ContextSummary == "更新后的摘要",
+        SessionRecord? updated = new SessionStore(dbPath).Get(created.Id);
+        Assert(updated is not null && updated.ContextSummary == "更新后的摘要" &&
+               updated.ContextCompressedCount == 1 && updated.LastTrajectoryJson.Contains("test"),
             "session updates should persist in database");
 
         store.Delete(created.Id);
@@ -388,6 +528,19 @@ try
             StateHash = "h",
             VirtualScreen = new ScreenBounds(0, 0, 1920, 1080),
         };
+        var compressedSession = new SessionRecord { ContextSummary = "压缩摘要", ContextCompressedCount = 1 };
+        compressedSession.Messages.Add(new ChatMessage { Role = "user", Content = "OLD_COMPRESSED_MESSAGE" });
+        compressedSession.Messages.Add(new ChatMessage { Role = "assistant", Content = "NEW_KEPT_MESSAGE" });
+        var compressedPrompt = ContextBuilder.BuildMessages(
+            compressedSession, "测试任务", observation, string.Empty, 4096);
+        Assert(compressedPrompt[1].Content.Contains("压缩摘要") &&
+               compressedPrompt[1].Content.Contains("NEW_KEPT_MESSAGE") &&
+               !compressedPrompt[1].Content.Contains("OLD_COMPRESSED_MESSAGE"),
+            "compressed messages should be replaced by ContextSummary in prompt");
+        int fullEstimate = ContextBuilder.EstimateUsedTokens(session, "测试任务");
+        int compressedEstimate = ContextBuilder.EstimateUsedTokens(compressedSession, "测试任务");
+        Assert(compressedEstimate < fullEstimate, "compressed context should reduce estimated tokens");
+
         var small = ContextBuilder.BuildMessages(session, "测试任务", observation, "反馈信息", 4096);
         var large = ContextBuilder.BuildMessages(session, "测试任务", observation, "反馈信息", 32768);
         Assert(small.Count == 2 && large.Count == 2, "message count");
@@ -395,6 +548,14 @@ try
         int largeTokens = TokenEstimator.EstimateTokens(large[0].Content) + TokenEstimator.EstimateTokens(large[1].Content);
         Assert(smallTokens <= 4096 + 64, "small context exceeds roughly its token budget");
         Assert(largeTokens > smallTokens, "larger context should retain more content");
+    });
+
+    Test("mcp_local_endpoint_detection", () =>
+    {
+        Assert(McpClient.IsLocalUrl("http://127.0.0.1:8002/mcp"), "loopback IPv4 should be local");
+        Assert(McpClient.IsLocalUrl("http://localhost:8002/mcp"), "localhost should be local");
+        Assert(McpClient.IsLocalUrl("http://[::1]:8002/mcp"), "loopback IPv6 should be local");
+        Assert(!McpClient.IsLocalUrl("http://192.168.3.5:8002/mcp"), "LAN MCP endpoint must not use local lock state");
     });
 
     Test("mcp_exception_uncertain_flag", () =>

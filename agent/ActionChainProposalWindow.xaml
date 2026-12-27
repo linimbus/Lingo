@@ -1,0 +1,96 @@
+<ui:FluentWindow x:Class="LingoAgent.ActionChainProposalWindow"
+                 xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                 xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                 xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
+                 Title="创建动作链"
+                 Width="760"
+                 Height="650"
+                 MinWidth="640"
+                 MinHeight="560"
+                 ShowInTaskbar="False"
+                 WindowStartupLocation="CenterOwner"
+                 ExtendsContentIntoTitleBar="True"
+                 WindowBackdropType="Mica"
+                 Background="{StaticResource AgentBg}"
+                 FontFamily="Microsoft YaHei UI">
+    <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+        </Grid.RowDefinitions>
+        <ui:TitleBar x:Name="WindowTitleBar" Grid.Row="0" Title="创建动作链" />
+        <Grid Grid.Row="1" Margin="20,10,20,16">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="*" />
+                <RowDefinition Height="Auto" />
+            </Grid.RowDefinitions>
+
+            <StackPanel Grid.Row="0" Margin="0,0,0,12">
+                <TextBlock Text="从当前会话的成功轨迹创建动作链"
+                           FontSize="18"
+                           FontWeight="Bold"
+                           Foreground="{StaticResource AgentText}" />
+                <TextBlock x:Name="HintText"
+                           Text="已剔除失败/重试步骤，可修改名称、概要与 JSON 后保存到长期记忆。"
+                           Foreground="{StaticResource AgentMuted}"
+                           FontSize="12"
+                           TextWrapping="Wrap"
+                           Margin="0,4,0,0" />
+            </StackPanel>
+
+            <Grid Grid.Row="1" Margin="0,0,0,10">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="88" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+                <TextBlock Grid.Column="0" Text="名称" Style="{StaticResource FieldLabelStyle}" VerticalAlignment="Top" Margin="0,8,12,0" />
+                <ui:TextBox x:Name="NameBox" Grid.Column="1" FontSize="13" />
+            </Grid>
+
+            <Grid Grid.Row="2" Margin="0,0,0,10">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="88" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+                <TextBlock Grid.Column="0" Text="概要" Style="{StaticResource FieldLabelStyle}" VerticalAlignment="Top" Margin="0,8,12,0" />
+                <ui:TextBox x:Name="SummaryBox"
+                            Grid.Column="1"
+                            AcceptsReturn="True"
+                            TextWrapping="Wrap"
+                            VerticalScrollBarVisibility="Auto"
+                            Height="78"
+                            FontSize="13" />
+            </Grid>
+
+            <Grid Grid.Row="3">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="88" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+                <TextBlock Grid.Column="0" Text="动作链 JSON" Style="{StaticResource FieldLabelStyle}" VerticalAlignment="Top" Margin="0,8,12,0" />
+                <TextBox x:Name="ChainJsonBox"
+                         Grid.Column="1"
+                         AcceptsReturn="True"
+                         AcceptsTab="True"
+                         TextWrapping="NoWrap"
+                         VerticalScrollBarVisibility="Auto"
+                         HorizontalScrollBarVisibility="Auto"
+                         FontFamily="Consolas"
+                         FontSize="12"
+                         Padding="8"
+                         Background="{StaticResource AgentInputBg}"
+                         BorderBrush="#CBD5E1"
+                         BorderThickness="1"
+                         Foreground="{StaticResource AgentText}" />
+            </Grid>
+
+            <StackPanel Grid.Row="4" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,14,0,0">
+                <ui:Button Content="取消" Appearance="Secondary" Width="88" Margin="0,0,8,0" Click="Cancel_Click" />
+                <ui:Button Content="保存动作链" Appearance="Primary" Width="112" IsDefault="True" Click="Save_Click" />
+            </StackPanel>
+        </Grid>
+    </Grid>
+</ui:FluentWindow>

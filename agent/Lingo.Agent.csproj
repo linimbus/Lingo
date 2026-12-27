@@ -9,12 +9,13 @@
     <LangVersion>latest</LangVersion>
     <AssemblyName>lingo-agent</AssemblyName>
     <RootNamespace>LingoAgent</RootNamespace>
-    <Version>1.3.0</Version>
+    <Version>1.3.2</Version>
     <Product>LinGo Agent</Product>
     <AssemblyTitle>LinGo Agent</AssemblyTitle>
     <Company>LingoControl</Company>
     <Description>WPF + WPF UI Windows GUI Agent with LLM planning, MCP desktop control, sessions and voice input</Description>
     <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationIcon>Assets\app.ico</ApplicationIcon>
     <GenerateDocumentationFile>false</GenerateDocumentationFile>
     <DebugType>embedded</DebugType>
     <NoWarn>$(NoWarn);WFO1000</NoWarn>
@@ -23,9 +24,13 @@
   <ItemGroup>
     <PackageReference Include="WPF-UI" Version="4.3.0" />
     <PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.0" />
+    <PackageReference Include="System.Speech" Version="10.0.0" />
   </ItemGroup>
 
   <ItemGroup>
+    <Resource Include="Assets\app.ico" />
+    <None Include="Assets\app.ico" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" Link="app.ico" />
+    <None Include="Assets\app.png" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" Link="app.png" />
     <None Include="README.md" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
 

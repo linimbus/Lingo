@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Net.Http;
 using System.Net.Http.Headers;
 using System.Text;
@@ -17,6 +18,10 @@ public sealed record LlmResponse(
 public sealed class LlmClient
 {
     private static readonly HttpClient Http = new() { Timeout = Timeout.InfiniteTimeSpan };
+
+    // Remembers reasoning models that need reasoning_effort=none to emit final content within max_tokens.
+    private static readonly ConcurrentDictionary<string, byte> DisableReasoningModels =
+        new(StringComparer.OrdinalIgnoreCase);
 
     public async Task<LlmResponse> ChatAsync(
         LlmProfile profile, IReadOnlyList<LlmMessage> messages, CancellationToken cancellationToken = default)
@@ -59,15 +64,132 @@ public sealed class LlmClient
             payload["response_format"] = new JsonObject { ["type"] = "json_object" };
         }
 
-        using var request = new HttpRequestMessage(HttpMethod.Post, url);
-        if (!string.IsNullOrWhiteSpace(profile.ApiKey))
+        string modelCacheKey = baseUrl + "|" + profile.Model;
+        bool disableReasoning = DisableReasoningModels.ContainsKey(modelCacheKey);
+        if (disableReasoning)
         {
-            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", profile.ApiKey);
+            payload["reasoning_effort"] = "none";
+        }
+
+        (string Body, JsonNode? Root) first = await SendChatPayloadAsync(
+            url, payload, profile.ApiKey, profile.TimeoutMs, cancellationToken).ConfigureAwait(false);
+        string content = ExtractContent(first.Root);
+        if (!string.IsNullOrWhiteSpace(content))
+        {
+            return CreateResponse(content, first.Body, first.Root);
+        }
+
+        string reasoning = ExtractReasoning(first.Root);
+        string finishReason = ExtractFinishReason(first.Root);
+        string? retryError = null;
+        bool reasoningRetryAccepted = false;
+
+        if (!disableReasoning &&
+            (reasoning.Length > 0 ||
+             string.Equals(finishReason, "length", StringComparison.OrdinalIgnoreCase)))
+        {
+            JsonObject noThinkingPayload = payload.DeepClone().AsObject();
+            noThinkingPayload["reasoning_effort"] = "none";
+            try
+            {
+                (string Body, JsonNode? Root) retry = await SendChatPayloadAsync(
+                    url, noThinkingPayload, profile.ApiKey, profile.TimeoutMs, cancellationToken).ConfigureAwait(false);
+                reasoningRetryAccepted = true;
+                string retryContent = ExtractContent(retry.Root);
+                if (!string.IsNullOrWhiteSpace(retryContent))
+                {
+                    DisableReasoningModels.TryAdd(modelCacheKey, 0);
+                    return CreateResponse(retryContent, retry.Body, retry.Root);
+                }
+
+                string retryReasoning = ExtractReasoning(retry.Root);
+                if (retryReasoning.Length > 0)
+                {
+                    reasoning = retryReasoning;
+                }
+
+                string retryFinishReason = ExtractFinishReason(retry.Root);
+                if (!string.IsNullOrWhiteSpace(retryFinishReason))
+                {
+                    finishReason = retryFinishReason;
+                }
+            }
+            catch (InvalidOperationException ex) when (!cancellationToken.IsCancellationRequested)
+            {
+                retryError = ex.Message;
+            }
+        }
+
+        int expandedMaxTokens = CalculateExpandedMaxTokens(profile);
+        if (expandedMaxTokens > profile.MaxTokens)
+        {
+            JsonObject expandedPayload = payload.DeepClone().AsObject();
+            expandedPayload["max_tokens"] = expandedMaxTokens;
+            if (reasoningRetryAccepted)
+            {
+                expandedPayload["reasoning_effort"] = "none";
+            }
+
+            try
+            {
+                (string Body, JsonNode? Root) retry = await SendChatPayloadAsync(
+                    url, expandedPayload, profile.ApiKey, profile.TimeoutMs, cancellationToken).ConfigureAwait(false);
+                string retryContent = ExtractContent(retry.Root);
+                if (!string.IsNullOrWhiteSpace(retryContent))
+                {
+                    return CreateResponse(retryContent, retry.Body, retry.Root);
+                }
+
+                string retryReasoning = ExtractReasoning(retry.Root);
+                if (retryReasoning.Length > 0)
+                {
+                    reasoning = retryReasoning;
+                }
+
+                string retryFinishReason = ExtractFinishReason(retry.Root);
+                if (!string.IsNullOrWhiteSpace(retryFinishReason))
+                {
+                    finishReason = retryFinishReason;
+                }
+            }
+            catch (InvalidOperationException ex) when (!cancellationToken.IsCancellationRequested)
+            {
+                retryError ??= ex.Message;
+            }
+        }
+
+        var errorText = new StringBuilder("LLM 返回了空内容（");
+        if (!string.IsNullOrWhiteSpace(finishReason))
+        {
+            errorText.Append($"finish_reason={finishReason}，");
+        }
+
+        if (reasoning.Length > 0)
+        {
+            errorText.Append($"检测到推理内容 {reasoning.Length} 字符，可能被 max_tokens={profile.MaxTokens} 截断，");
+        }
+
+        errorText.Append($"max_tokens={profile.MaxTokens}）。");
+        if (!string.IsNullOrWhiteSpace(retryError))
+        {
+            errorText.Append(" 重试错误：" + Truncate(retryError, 160));
+        }
+
+        throw new InvalidOperationException(errorText.ToString());
+    }
+
+    private static async Task<(string Body, JsonNode? Root)> SendChatPayloadAsync(
+        string url, JsonObject payload, string? apiKey, int timeoutMs, CancellationToken cancellationToken)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Post, url);
+        if (!string.IsNullOrWhiteSpace(apiKey))
+        {
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiKey);
         }
 
         request.Content = new StringContent(payload.ToJsonString(AgentJson.Compact), Encoding.UTF8, "application/json");
         using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        timeoutCts.CancelAfter(Math.Clamp(profile.TimeoutMs, 1000, 3600000));
+        timeoutCts.CancelAfter(Math.Clamp(timeoutMs, 1000, 3600000));
 
         HttpResponseMessage response;
         try
@@ -76,7 +198,7 @@ public sealed class LlmClient
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
-            throw new InvalidOperationException($"LLM 请求超时（{profile.TimeoutMs}ms）。");
+            throw new InvalidOperationException($"LLM 请求超时（{timeoutMs}ms）。");
         }
         catch (HttpRequestException ex)
         {
@@ -85,7 +207,16 @@ public sealed class LlmClient
 
         using (response)
         {
-            string body = await response.Content.ReadAsStringAsync(timeoutCts.Token).ConfigureAwait(false);
+            string body;
+            try
+            {
+                body = await response.Content.ReadAsStringAsync(timeoutCts.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+            {
+                throw new InvalidOperationException($"LLM 请求超时（{timeoutMs}ms）。");
+            }
+
             if (!response.IsSuccessStatusCode)
             {
                 throw new InvalidOperationException(
@@ -102,22 +233,28 @@ public sealed class LlmClient
                 throw new InvalidOperationException("LLM 响应不是有效 JSON：" + ex.Message, ex);
             }
 
-            string content = ExtractContent(root);
-            if (string.IsNullOrWhiteSpace(content))
-            {
-                throw new InvalidOperationException("LLM 返回了空内容。");
-            }
-
-            int? promptTokens = null;
-            int? completionTokens = null;
-            if (root?["usage"] is JsonObject usage)
-            {
-                if (usage["prompt_tokens"] is JsonValue pt && pt.TryGetValue(out int p)) promptTokens = p;
-                if (usage["completion_tokens"] is JsonValue ct && ct.TryGetValue(out int c)) completionTokens = c;
-            }
-
-            return new LlmResponse(content, body, promptTokens, completionTokens);
+            return (body, root);
         }
+    }
+
+    private static LlmResponse CreateResponse(string content, string body, JsonNode? root)
+    {
+        int? promptTokens = null;
+        int? completionTokens = null;
+        if (root?["usage"] is JsonObject usage)
+        {
+            if (usage["prompt_tokens"] is JsonValue pt && pt.TryGetValue(out int p)) promptTokens = p;
+            if (usage["completion_tokens"] is JsonValue ct && ct.TryGetValue(out int c)) completionTokens = c;
+        }
+
+        return new LlmResponse(content, body, promptTokens, completionTokens);
+    }
+
+    private static int CalculateExpandedMaxTokens(LlmProfile profile)
+    {
+        int contextCap = Math.Max(profile.MaxTokens, profile.ContextWindow * 3 / 4);
+        int expanded = Math.Min(8192, Math.Max(profile.MaxTokens * 4, 4096));
+        return Math.Min(expanded, contextCap);
     }
 
     public async Task<List<string>> ListModelsAsync(LlmProfile profile, CancellationToken cancellationToken = default)
@@ -245,6 +382,25 @@ public sealed class LlmClient
         }
 
         return $"连接成功：{profile.Model} 返回 \"{preview}\"";
+    }
+
+    private static string ExtractReasoning(JsonNode? root)
+    {
+        JsonNode? message = root?["choices"] is JsonArray choices && choices.Count > 0
+            ? choices[0]?["message"]
+            : null;
+        return ReadStringNode(message?["reasoning"]) ?? ReadStringNode(message?["reasoning_content"]) ?? string.Empty;
+    }
+
+    private static string ExtractFinishReason(JsonNode? root)
+    {
+        JsonNode? choice = root?["choices"] is JsonArray choices && choices.Count > 0 ? choices[0] : null;
+        return ReadStringNode(choice?["finish_reason"]) ?? string.Empty;
+    }
+
+    private static string? ReadStringNode(JsonNode? node)
+    {
+        return node is JsonValue value && value.TryGetValue(out string? text) ? text : null;
     }
 
     private static string ExtractContent(JsonNode? root)

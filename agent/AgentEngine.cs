@@ -113,6 +113,7 @@ public sealed class AgentEngine
             runtime.Cts = cts;
             runtime.Status = AgentTaskStatus.Queued;
             runtime.CurrentGoal = text;
+            runtime.LastPromptTokens = null;
             runtime.Task = Task.Run(() => RunTaskAsync(sessionId, text, cts.Token));
         }
     }
@@ -234,13 +235,14 @@ public sealed class AgentEngine
             ? DateTime.Now.ToString("yyyyMMdd_HHmmss") + "_" + AgentIds.NewId()[..6]
             : existingTaskId;
         bool gateAcquired = false;
-        DateTime taskStart = DateTime.Now;
+        var trajectory = new TaskTrajectory(goal);
         if (string.IsNullOrWhiteSpace(existingTaskId))
         {
             session.CheckpointGoal = goal;
             session.CheckpointTaskId = taskId;
             session.CheckpointStep = Math.Max(0, startStep - 1);
             session.CheckpointUpdatedAt = DateTime.Now;
+            session.LastTrajectoryJson = string.Empty;
             _sessionStore.Save(session);
         }
 
@@ -287,14 +289,6 @@ public sealed class AgentEngine
                 session.CheckpointStep = step;
                 session.CheckpointUpdatedAt = DateTime.Now;
                 _sessionStore.Save(session);
-                if ((DateTime.Now - taskStart).TotalMinutes > config.MaxDurationMinutes)
-                {
-                    Emit(sessionId, new AgentEvent(sessionId, AgentEventKind.LoopGuard,
-                        $"已达到最大运行时长 {config.MaxDurationMinutes} 分钟，停止执行。", true));
-                    SetStatus(sessionId, AgentTaskStatus.Failed, "任务失败：超过最大运行时长。");
-                    return;
-                }
-
                 lock (_runtimeSync)
                 {
                     GetRuntime(sessionId).Step = step;
@@ -314,6 +308,7 @@ public sealed class AgentEngine
                 {
                     failureCount++;
                     feedback = "界面观察失败：" + ex.Message;
+                    trajectory.RecordFailure(feedback);
                     Append(sessionId, "error", feedback, AgentEventKind.Error, isError: true);
                     HumanTakeoverResult? observationHuman = await HandleFailureLimitAsync(
                         sessionId, runtime, config, failureCount, cancellationToken).ConfigureAwait(false);
@@ -380,6 +375,7 @@ public sealed class AgentEngine
                 {
                     failureCount++;
                     feedback = "LLM 调用失败：" + ex.Message;
+                    trajectory.RecordFailure(feedback);
                     Append(sessionId, "error", feedback, AgentEventKind.Error, isError: true);
                     if (failureCount == 1 && TrySwitchFallbackModel(config, ref effectiveLlmId, ref usedFallbackModel, sessionId))
                     {
@@ -397,6 +393,12 @@ public sealed class AgentEngine
                     continue;
                 }
 
+                lock (_runtimeSync)
+                {
+                    GetRuntime(sessionId).LastPromptTokens = llmResponse.PromptTokens;
+                }
+                Emit(sessionId, new AgentEvent(sessionId, AgentEventKind.ContextUsage, "上下文使用已更新。"));
+
                 AgentDecision decision;
                 try
                 {
@@ -406,6 +408,7 @@ public sealed class AgentEngine
                 {
                     failureCount++;
                     feedback = "上次模型输出未通过 JSON/安全校验：" + ex.Message + "。请严格只输出规定格式的 JSON，并修正问题。";
+                    trajectory.RecordFailure("模型输出 JSON/安全校验失败：" + ex.Message);
                     Append(sessionId, "error",
                         "决策校验失败：" + ex.Message + "\n模型原始输出：" + Truncate(llmResponse.Content, 1200),
                         AgentEventKind.Error, isError: true);
@@ -477,7 +480,9 @@ public sealed class AgentEngine
                         $"请回复“确认”以{actionName}该动作链记忆；回复“取消”放弃；如需修改，请直接输入修改要求。";
 
                     HumanTakeoverResult review = await WaitForHumanAsync(
-                        sessionId, runtime, confirmationMessage, cancellationToken).ConfigureAwait(false);
+                        sessionId, runtime, confirmationMessage, cancellationToken,
+                        "点击“确认保存”或回复“确认”保存；点击“不保存”或回复“取消”放弃；也可输入修改要求。")
+                        .ConfigureAwait(false);
                     string instruction = (review.Instruction ?? string.Empty).Trim();
                     if (LooksLikeCancel(instruction))
                     {
@@ -494,6 +499,7 @@ public sealed class AgentEngine
                             memory.ChainJson = proposedChainJson;
                             memory.Verified = true;
                             _memoryStore.Save(memory);
+                            trajectory.MarkMemorySaved();
                             Append(sessionId, "assistant",
                                 $"已{actionName}并保存动作链记忆：“{memory.Name}”（{decision.Actions.Count} 个步骤）。",
                                 AgentEventKind.Info);
@@ -564,6 +570,7 @@ public sealed class AgentEngine
                     }
 
                     usedMemory = memory;
+                    trajectory.MarkUsedExistingMemory();
                     chain = memoryChain;
                     actionsJson = normalizedChainJson;
                     actionSignature = "memory:" + memory.Id + ":" + normalizedChainJson;
@@ -597,6 +604,7 @@ public sealed class AgentEngine
 
                 if (config.LoopGuardEnabled && (repeatedActionCount >= 2 || consecutiveNoProgress >= 3))
                 {
+                    trajectory.RecordFailure("检测到重复动作或界面连续无变化的循环，需要换策略");
                     Emit(sessionId, new AgentEvent(sessionId, AgentEventKind.LoopGuard,
                         "检测到可能的循环：重复动作或界面连续无变化。", true));
                     HumanTakeoverResult human = await WaitForHumanAsync(sessionId, runtime,
@@ -671,6 +679,10 @@ public sealed class AgentEngine
                 {
                     failureCount++;
                     string error = result.ErrorMessage ?? "动作执行失败";
+                    trajectory.RecordFailedAttempt(
+                        usedMemory is null ? decision.Actions : null,
+                        error,
+                        actionOutcomeUncertain ? "动作结果不确定" : "动作执行失败");
                     if (actionOutcomeUncertain)
                     {
                         feedback = $"动作请求结果不确定（{error}）。为避免重复执行，请先重新观察界面确认动作是否已经生效，再决定下一步；不要直接盲目重试相同动作。";
@@ -757,6 +769,11 @@ public sealed class AgentEngine
 
                 if (passed)
                 {
+                    if (usedMemory is null)
+                    {
+                        trajectory.RecordSuccess(decision.Actions);
+                    }
+
                     failureCount = 0;
                     repeatedActionCount = 0;
                     consecutiveNoProgress = 0;
@@ -769,6 +786,10 @@ public sealed class AgentEngine
                 {
                     failureCount++;
                     consecutiveNoProgress++;
+                    trajectory.RecordFailedAttempt(
+                        usedMemory is null ? decision.Actions : null,
+                        verificationText,
+                        "动作后校验未通过");
                     if (after.StateHash == observation.StateHash)
                     {
                         // no UI progress after action
@@ -853,6 +874,9 @@ public sealed class AgentEngine
                 session.CheckpointTaskId = string.Empty;
                 session.CheckpointStep = 0;
                 session.CheckpointUpdatedAt = null;
+                session.LastTrajectoryJson = trajectory.SuccessfulStepCount > 0
+                    ? trajectory.ToJson()
+                    : string.Empty;
                 _sessionStore.Save(session);
                 string finalText = finalStatus switch
                 {
@@ -915,6 +939,204 @@ public sealed class AgentEngine
             "连续失败次数达到上限，需要人工接管或补充指令。", cancellationToken).ConfigureAwait(false);
     }
 
+    public ContextUsageInfo GetContextUsage(string sessionId)
+    {
+        SessionRecord? session = _sessionStore.Get(sessionId);
+        if (session is null)
+        {
+            return new ContextUsageInfo(0, 8192, 0, 0, 0);
+        }
+
+        LlmProfile? llm = ResolveLlmForSession(_config, session);
+        int window = Math.Max(1024, llm?.ContextWindow ?? 8192);
+        int? actualTokens = null;
+        string currentGoal = string.Empty;
+        lock (_runtimeSync)
+        {
+            if (_runtime.TryGetValue(sessionId, out SessionRuntime? runtime))
+            {
+                actualTokens = runtime.LastPromptTokens;
+                currentGoal = runtime.CurrentGoal;
+            }
+        }
+
+        int used = actualTokens.HasValue && actualTokens.Value > 0
+            ? actualTokens.Value
+            : ContextBuilder.EstimateUsedTokens(session, currentGoal);
+        int percent = Math.Clamp((int)Math.Round(used * 100.0 / window), 0, 100);
+        int compressed = Math.Clamp(session.ContextCompressedCount, 0, session.Messages.Count);
+        return new ContextUsageInfo(used, window, percent, session.Messages.Count - compressed, compressed);
+    }
+
+    public bool TryCreateActionChainCandidate(string sessionId, out LearnedChainCandidate? candidate)
+    {
+        candidate = null;
+        SessionRecord? session = _sessionStore.Get(sessionId);
+        if (session is null || string.IsNullOrWhiteSpace(session.LastTrajectoryJson))
+        {
+            return false;
+        }
+
+        TaskTrajectory trajectory = TaskTrajectory.FromJson(session.LastTrajectoryJson);
+        return trajectory.TryBuildCandidate(out candidate, allowSingleStep: true);
+    }
+
+    public async Task<ContextCompressionResult> CompressContextAsync(
+        string sessionId, CancellationToken cancellationToken = default)
+    {
+        SessionRecord? session = _sessionStore.Get(sessionId);
+        if (session is null)
+        {
+            return new ContextCompressionResult(false, "会话不存在。", GetContextUsage(sessionId));
+        }
+
+        if (IsBusy(sessionId))
+        {
+            return new ContextCompressionResult(
+                false, "任务正在执行，请等待任务结束后再压缩上下文。", GetContextUsage(sessionId));
+        }
+
+        int total = session.Messages.Count;
+        int start = Math.Clamp(session.ContextCompressedCount, 0, total);
+        const int keepTail = 4;
+        int cutoff = Math.Max(start, total - keepTail);
+        if (cutoff <= start)
+        {
+            return new ContextCompressionResult(
+                false, "当前没有可压缩的较早上下文。", GetContextUsage(sessionId));
+        }
+
+        List<ChatMessage> toCompress = session.Messages
+            .Skip(start)
+            .Take(cutoff - start)
+            .Where(m => m.Role is "user" or "assistant" or "action" or "verification" or "error" or "thought")
+            .ToList();
+        if (toCompress.Count == 0)
+        {
+            toCompress = session.Messages.Skip(start).Take(cutoff - start).ToList();
+        }
+
+        string transcript = BuildCompressionTranscript(toCompress, 12000);
+        string? summary = await TrySummarizeContextAsync(session, transcript, cancellationToken).ConfigureAwait(false);
+        if (string.IsNullOrWhiteSpace(summary))
+        {
+            summary = BuildFallbackCompressedSummary(session, toCompress);
+        }
+
+        session.ContextSummary = Truncate(summary, 4000);
+        session.ContextCompressedCount = cutoff;
+        _sessionStore.Save(session);
+        lock (_runtimeSync)
+        {
+            GetRuntime(sessionId).LastPromptTokens = null;
+        }
+        Emit(sessionId, new AgentEvent(sessionId, AgentEventKind.ContextUsage, "上下文使用已更新。"));
+
+        ContextUsageInfo usage = GetContextUsage(sessionId);
+        return new ContextCompressionResult(
+            true,
+            $"上下文已压缩：折叠 {toCompress.Count} 条较早消息，当前占用约 {usage.Percent}%（{usage.UsedTokens}/{usage.ContextWindow} tokens）。",
+            usage);
+    }
+
+    private static LlmProfile? ResolveLlmForSession(AgentConfig config, SessionRecord session)
+    {
+        return config.LlmProfiles.FirstOrDefault(p => p.Id == session.LlmProfileId) ??
+               config.LlmProfiles.FirstOrDefault(p => p.Id == config.DefaultLlmId) ??
+               config.LlmProfiles.FirstOrDefault();
+    }
+
+    private async Task<string?> TrySummarizeContextAsync(
+        SessionRecord session, string transcript, CancellationToken cancellationToken)
+    {
+        LlmProfile? llm = ResolveLlmForSession(_config, session);
+        if (llm is null)
+        {
+            return null;
+        }
+
+        LlmProfile summaryProfile = llm.Clone();
+        summaryProfile.MaxTokens = Math.Clamp(summaryProfile.MaxTokens, 256, 1024);
+        summaryProfile.JsonMode = false;
+        summaryProfile.TimeoutMs = Math.Min(summaryProfile.TimeoutMs, 120000);
+        var messages = new List<LlmMessage>
+        {
+            new("system",
+                "你是上下文压缩助手。请将给定对话和执行步骤压缩为简洁的中文要点，保留用户目标、关键操作、结果、未完成事项和重要约束；不要输出 JSON，不要添加未出现的信息。"),
+            new("user",
+                $"已有摘要：\n{(string.IsNullOrWhiteSpace(session.ContextSummary) ? "（无）" : session.ContextSummary)}\n\n" +
+                $"待压缩记录：\n{transcript}\n\n请输出更新后的简洁摘要。"),
+        };
+
+        try
+        {
+            LlmResponse response = await _llmClient.ChatAsync(summaryProfile, messages, cancellationToken)
+                .ConfigureAwait(false);
+            string text = response.Content.Trim();
+            return text.Length == 0 ? null : text;
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static string BuildCompressionTranscript(IEnumerable<ChatMessage> messages, int maxChars)
+    {
+        var sb = new StringBuilder();
+        foreach (ChatMessage message in messages)
+        {
+            string content = (message.Content ?? string.Empty).Replace("\r", " ").Replace("\n", " ").Trim();
+            if (content.Length > 800)
+            {
+                content = content[..800] + "…";
+            }
+
+            sb.AppendLine($"[{message.Role}] {content}");
+        }
+
+        string text = sb.ToString().Trim();
+        if (text.Length > maxChars)
+        {
+            text = "…（较早内容已省略）\n" + text[^maxChars..];
+        }
+
+        return text;
+    }
+
+    private static string BuildFallbackCompressedSummary(SessionRecord session, IEnumerable<ChatMessage> messages)
+    {
+        var sb = new StringBuilder();
+        string existing = (session.ContextSummary ?? string.Empty).Trim();
+        if (existing.Length > 0)
+        {
+            sb.AppendLine(existing);
+        }
+
+        foreach (ChatMessage message in messages.TakeLast(20))
+        {
+            string content = (message.Content ?? string.Empty).Replace("\r", " ").Replace("\n", " ").Trim();
+            if (content.Length > 240)
+            {
+                content = content[..240] + "…";
+            }
+
+            sb.AppendLine($"- [{message.Role}] {content}");
+        }
+
+        string result = sb.ToString().Trim();
+        if (result.Length > 4000)
+        {
+            result = result[^4000..];
+        }
+
+        return result;
+    }
+
     private static string HumanFeedback(HumanTakeoverResult human)
     {
         return string.IsNullOrWhiteSpace(human.Instruction)
@@ -958,7 +1180,8 @@ public sealed class AgentEngine
     }
 
     private async Task<HumanTakeoverResult> WaitForHumanAsync(
-        string sessionId, SessionRuntime runtime, string message, CancellationToken cancellationToken)
+        string sessionId, SessionRuntime runtime, string message, CancellationToken cancellationToken,
+        string? waitingHint = null)
     {
         var tcs = new TaskCompletionSource<HumanTakeoverResult>(TaskCreationOptions.RunContinuationsAsynchronously);
         lock (_runtimeSync)
@@ -970,7 +1193,8 @@ public sealed class AgentEngine
         Emit(sessionId, new AgentEvent(sessionId, AgentEventKind.TaskState,
             "等待人工接管…", false, null, AgentTaskStatus.WaitingHuman));
         Append(sessionId, "assistant",
-            message + "\n\n[等待人工接管：可直接操作桌面，完成后点击“继续执行”；也可在输入框输入补充说明后发送；或取消任务。]",
+            message + "\n\n[等待人工接管：" +
+            (waitingHint ?? "可直接操作桌面，完成后点击“继续执行”；也可在输入框输入补充说明后发送；或取消任务。") + "]",
             AgentEventKind.WaitingHuman);
 
         using CancellationTokenRegistration reg = cancellationToken.Register(() =>
@@ -1114,7 +1338,9 @@ public sealed class AgentEngine
             }
         }
 
-        if (!secureDesktop && DesktopLockDetector.IsLocked())
+        // Remote MCP servers run on their own interactive desktop; only the local server shares
+        // this machine's lock state, so do not let a locked local session override remote results.
+        if (!secureDesktop && mcp.IsLocalEndpoint && DesktopLockDetector.IsLocked())
         {
             secureDesktop = true;
         }
@@ -1522,6 +1748,8 @@ public sealed class AgentEngine
         public TaskCompletionSource<HumanTakeoverResult>? HumanTcs;
 
         public string CurrentGoal = string.Empty;
+
+        public int? LastPromptTokens;
 
         public int Step;
     }

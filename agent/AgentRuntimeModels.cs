@@ -31,7 +31,20 @@ public enum AgentEventKind
     TaskState,
     Error,
     Info,
+    ContextUsage,
 }
+
+public sealed record ContextUsageInfo(
+    int UsedTokens,
+    int ContextWindow,
+    int Percent,
+    int ActiveMessages,
+    int CompressedMessages);
+
+public sealed record ContextCompressionResult(
+    bool Success,
+    string Message,
+    ContextUsageInfo Usage);
 
 public sealed record AgentEvent(
     string SessionId,

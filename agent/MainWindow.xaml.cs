@@ -21,6 +21,8 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
     private string? _currentSessionId;
     private bool _loadingSession;
     private bool _memoryConfirmationPending;
+    private bool _showDebug;
+    private bool _updatingDebug;
 
     public MainWindow()
     {
@@ -224,18 +226,39 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
             _loadingSession = false;
         }
 
-        TimelineBox.Document.Blocks.Clear();
-        foreach (ChatMessage message in session.Messages)
-        {
-            AppendTimeline(message.Role, message.Timestamp, message.Content, message.ScreenshotPath,
-                message.Role == "error");
-        }
-
+        RenderTimeline(session);
         UpdateTaskUi(sessionId);
         if (session.Messages.Count > 0)
         {
             TimelineBox.ScrollToEnd();
         }
+    }
+
+    private void RenderTimeline(SessionRecord session)
+    {
+        TimelineBox.Document.Blocks.Clear();
+        foreach (ChatMessage message in session.Messages)
+        {
+            if (!_showDebug && IsDebugRole(message.Role))
+            {
+                continue;
+            }
+
+            AppendTimeline(message.Role, message.Timestamp, message.Content, message.ScreenshotPath,
+                message.Role == "error");
+        }
+    }
+
+    private static bool IsDebugRole(string role)
+    {
+        return role is "thought" or "observation" or "action" or "verification" or "system";
+    }
+
+    private static bool IsDebugEvent(AgentEventKind kind)
+    {
+        return kind is AgentEventKind.Thought or AgentEventKind.Action or AgentEventKind.ActionResult
+            or AgentEventKind.Observation or AgentEventKind.Verification or AgentEventKind.Retry
+            or AgentEventKind.StrategySwitch or AgentEventKind.LoopGuard;
     }
 
     private void SessionProfile_Changed(object sender, SelectionChangedEventArgs e)
@@ -262,6 +285,7 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         }
 
         _sessionStore.Save(session);
+        UpdateContextButton(session.Id);
         SetFooterStatus("已更新当前会话的模型 / MCP 选择。");
     }
 
@@ -295,6 +319,24 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         ResumeCheckpointButton.Visibility = session is not null && session.HasCheckpoint && !busy
             ? Visibility.Visible
             : Visibility.Collapsed;
+        UpdateContextButton(sessionId);
+    }
+
+    private void UpdateContextButton(string? sessionId = null)
+    {
+        sessionId ??= _currentSessionId;
+        if (string.IsNullOrWhiteSpace(sessionId))
+        {
+            ContextButton.Content = "上下文 0%";
+            return;
+        }
+
+        ContextUsageInfo usage = _engine.GetContextUsage(sessionId);
+        ContextButton.Content = $"上下文 {usage.Percent}%";
+        ContextButton.ToolTip =
+            $"上下文占用：{usage.UsedTokens:N0} / {usage.ContextWindow:N0} tokens（{usage.Percent}%）\n" +
+            $"活动消息 {usage.ActiveMessages} 条 · 已压缩 {usage.CompressedMessages} 条\n" +
+            "点击打开上下文管理";
     }
 
     private void OnAgentEvent(AgentEvent evt)
@@ -327,16 +369,31 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
             return;
         }
 
+        if (evt.Kind == AgentEventKind.ContextUsage)
+        {
+            if (evt.SessionId == _currentSessionId)
+            {
+                UpdateContextButton(evt.SessionId);
+            }
+
+            return;
+        }
+
         if (evt.SessionId != _currentSessionId)
         {
             UpdateSessionItem(evt.SessionId);
             return;
         }
 
+        if (IsDebugEvent(evt.Kind) && !_showDebug)
+        {
+            return;
+        }
+
         string role = evt.Kind switch
         {
             AgentEventKind.User => "user",
-            AgentEventKind.Assistant => "assistant",
+            AgentEventKind.Assistant or AgentEventKind.Info => "assistant",
             AgentEventKind.Thought => "thought",
             AgentEventKind.Action or AgentEventKind.ActionResult => "action",
             AgentEventKind.Observation => "observation",
@@ -349,11 +406,12 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         if (evt.Kind == AgentEventKind.WaitingHuman)
         {
             HumanPanel.Visibility = Visibility.Visible;
-            _memoryConfirmationPending = evt.Text.Contains("模型建议", StringComparison.Ordinal);
+            _memoryConfirmationPending = evt.Text.Contains("模型建议", StringComparison.Ordinal) ||
+                                         evt.Text.Contains("动作链学习", StringComparison.Ordinal);
             MemoryDeclineButton.Visibility = _memoryConfirmationPending ? Visibility.Visible : Visibility.Collapsed;
             ContinueHumanButton.Content = _memoryConfirmationPending ? "确认保存" : "继续执行";
             HumanLabel.Text = _memoryConfirmationPending
-                ? "模型提出动作链记忆保存/修改建议：可点击“确认保存”或“不保存”，或在输入框输入修改要求。"
+                ? "动作链记忆确认：可点击“确认保存”或“不保存”，也可在输入框回复“确认”或“取消”。"
                 : "任务正在等待人工接管：处理后点击右侧按钮，或在输入框补充说明后发送。";
         }
 
@@ -533,6 +591,147 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
         new ActionChainWindow(_memoryStore, _config) { Owner = this }.ShowDialog();
     }
 
+    private void DebugSwitch_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_updatingDebug)
+        {
+            return;
+        }
+
+        _showDebug = DebugSwitch.IsChecked == true;
+        SyncDebugControls();
+    }
+
+    private void DebugFold_Click(object sender, RoutedEventArgs e)
+    {
+        _showDebug = !_showDebug;
+        _updatingDebug = true;
+        try
+        {
+            DebugSwitch.IsChecked = _showDebug;
+        }
+        finally
+        {
+            _updatingDebug = false;
+        }
+
+        SyncDebugControls();
+    }
+
+    private void SyncDebugControls()
+    {
+        if (DebugFoldButton is null)
+        {
+            return;
+        }
+
+        DebugFoldButton.Content = _showDebug ? "折叠调试" : "展开调试";
+        if (_currentSessionId is not null)
+        {
+            SessionRecord? session = _sessionStore.Get(_currentSessionId);
+            if (session is not null)
+            {
+                RenderTimeline(session);
+            }
+        }
+    }
+
+    private async void ContextButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_currentSessionId is null)
+        {
+            return;
+        }
+
+        if (_engine.IsBusy(_currentSessionId))
+        {
+            MessageBox.Show(this, "任务正在执行，请等待任务结束后再压缩上下文。", "LinGo Agent",
+                MessageBoxButton.OK, MessageBoxImage.Information);
+            return;
+        }
+
+        SessionRecord? session = _sessionStore.Get(_currentSessionId);
+        if (session is null)
+        {
+            return;
+        }
+
+        ContextUsageInfo usage = _engine.GetContextUsage(_currentSessionId);
+        if (!ContextManagementWindow.Show(this, usage, session))
+        {
+            return;
+        }
+
+        SetFooterStatus("正在压缩上下文…");
+        try
+        {
+            ContextCompressionResult result = await _engine.CompressContextAsync(_currentSessionId);
+            UpdateContextButton(_currentSessionId);
+            SetFooterStatus(result.Message, error: !result.Success);
+            if (!result.Success)
+            {
+                MessageBox.Show(this, result.Message, "LinGo Agent",
+                    MessageBoxButton.OK, MessageBoxImage.Information);
+            }
+        }
+        catch (Exception ex)
+        {
+            SetFooterStatus("压缩上下文失败：" + ex.Message, error: true);
+            MessageBox.Show(this, "压缩上下文失败：" + ex.Message, "LinGo Agent",
+                MessageBoxButton.OK, MessageBoxImage.Error);
+        }
+    }
+
+    private void CreateActionChain_Click(object sender, RoutedEventArgs e)
+    {
+        if (_currentSessionId is null)
+        {
+            return;
+        }
+
+        if (_engine.IsBusy(_currentSessionId))
+        {
+            MessageBox.Show(this, "任务正在执行，请等待任务结束后再创建动作链。", "LinGo Agent",
+                MessageBoxButton.OK, MessageBoxImage.Information);
+            return;
+        }
+
+        if (!_engine.TryCreateActionChainCandidate(_currentSessionId, out LearnedChainCandidate? candidate) ||
+            candidate is null)
+        {
+            MessageBox.Show(this, "当前会话还没有可整理的成功执行轨迹，请先执行一次任务再创建动作链。",
+                "LinGo Agent", MessageBoxButton.OK, MessageBoxImage.Information);
+            return;
+        }
+
+        bool willUpdate = _memoryStore.GetByName(candidate.Name) is not null;
+        var window = new ActionChainProposalWindow(candidate, willUpdate) { Owner = this };
+        if (window.ShowDialog() != true)
+        {
+            return;
+        }
+
+        try
+        {
+            ActionChainMemory? existing = _memoryStore.GetByName(window.ResultName);
+            bool update = existing is not null;
+            ActionChainMemory memory = existing ?? new ActionChainMemory();
+            memory.Name = window.ResultName;
+            memory.Summary = window.ResultSummary;
+            memory.ChainJson = window.ResultChainJson;
+            memory.Verified = true;
+            _memoryStore.Save(memory);
+            SetFooterStatus(update
+                ? $"已更新动作链记忆：“{memory.Name}”。"
+                : $"已创建动作链记忆：“{memory.Name}”。");
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(this, "保存动作链失败：" + ex.Message, "LinGo Agent",
+                MessageBoxButton.OK, MessageBoxImage.Error);
+        }
+    }
+
     private async void ResumeCheckpoint_Click(object sender, RoutedEventArgs e)
     {
         if (_currentSessionId is null)
@@ -611,7 +810,13 @@ public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
 
     private void InputBox_PreviewKeyDown(object sender, KeyEventArgs e)
     {
-        if (e.Key == Key.Enter && Keyboard.Modifiers.HasFlag(ModifierKeys.Control))
+        // Do not send while Chinese/Japanese IME is still composing a candidate.
+        if (e.Key == Key.ImeProcessed || e.ImeProcessedKey == Key.Enter)
+        {
+            return;
+        }
+
+        if (e.Key == Key.Enter && !Keyboard.Modifiers.HasFlag(ModifierKeys.Shift))
         {
             e.Handled = true;
             _ = SendCurrentInputAsync();

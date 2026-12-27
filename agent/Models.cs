@@ -22,8 +22,6 @@ public sealed class AgentConfig
 
     public int MaxRetriesPerAction { get; set; } = 2;
 
-    public int MaxDurationMinutes { get; set; } = 15;
-
     public bool SaveScreenshots { get; set; } = true;
 
     public bool LoopGuardEnabled { get; set; } = true;
@@ -44,7 +42,6 @@ public sealed class AgentConfig
             VoiceAutoSend = VoiceAutoSend,
             MaxSteps = MaxSteps,
             MaxRetriesPerAction = MaxRetriesPerAction,
-            MaxDurationMinutes = MaxDurationMinutes,
             SaveScreenshots = SaveScreenshots,
             LoopGuardEnabled = LoopGuardEnabled,
             ConfirmSensitiveActions = ConfirmSensitiveActions,
@@ -157,6 +154,12 @@ public sealed class SessionRecord
     public DateTime UpdatedAt { get; set; } = DateTime.Now;
 
     public string ContextSummary { get; set; } = string.Empty;
+
+    /// <summary>Number of leading session messages already folded into ContextSummary.</summary>
+    public int ContextCompressedCount { get; set; }
+
+    /// <summary>Serialized successful trajectory of the latest task for user-triggered action-chain creation.</summary>
+    public string LastTrajectoryJson { get; set; } = string.Empty;
 
     public string CheckpointGoal { get; set; } = string.Empty;
 

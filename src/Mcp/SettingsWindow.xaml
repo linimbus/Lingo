@@ -1,0 +1,245 @@
+<ui:FluentWindow x:Class="LingoMcp.SettingsWindow"
+                 xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                 xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                 xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
+                 Title="lingo-mcp 设置"
+                 Icon="Assets/app.ico"
+                 Width="960"
+                 Height="780"
+                 MinWidth="900"
+                 MinHeight="680"
+                 ResizeMode="NoResize"
+                 ShowInTaskbar="False"
+                 WindowStartupLocation="CenterScreen"
+                 ExtendsContentIntoTitleBar="True"
+                 WindowBackdropType="Mica"
+                 Background="#F4F6FB"
+                 FontFamily="Microsoft YaHei UI">
+    <ui:FluentWindow.Resources>
+        <ResourceDictionary>
+            <ResourceDictionary.MergedDictionaries>
+                <ui:ThemesDictionary Theme="Light" />
+                <ui:ControlsDictionary />
+            </ResourceDictionary.MergedDictionaries>
+
+            <Color x:Key="SystemAccentColor">#4F46E5</Color>
+            <SolidColorBrush x:Key="AccentFillColorDefaultBrush" Color="#4F46E5" />
+            <SolidColorBrush x:Key="AccentFillColorSecondaryBrush" Color="#4338CA" />
+            <SolidColorBrush x:Key="AccentFillColorTertiaryBrush" Color="#3730A3" />
+            <SolidColorBrush x:Key="McpBg" Color="#F4F6FB" />
+            <SolidColorBrush x:Key="McpCardBorder" Color="#E2E8F0" />
+            <SolidColorBrush x:Key="McpText" Color="#0F172A" />
+            <SolidColorBrush x:Key="McpMuted" Color="#64748B" />
+            <SolidColorBrush x:Key="McpPrimary" Color="#4F46E5" />
+            <SolidColorBrush x:Key="McpInputBg" Color="#F8FAFC" />
+
+            <Style x:Key="McpCard" TargetType="Border">
+                <Setter Property="Background" Value="White" />
+                <Setter Property="BorderBrush" Value="{StaticResource McpCardBorder}" />
+                <Setter Property="BorderThickness" Value="1" />
+                <Setter Property="CornerRadius" Value="14" />
+                <Setter Property="Padding" Value="16,12" />
+            </Style>
+
+            <Style x:Key="FieldLabelStyle" TargetType="TextBlock">
+                <Setter Property="Foreground" Value="{StaticResource McpMuted}" />
+                <Setter Property="FontWeight" Value="SemiBold" />
+                <Setter Property="FontSize" Value="12" />
+                <Setter Property="VerticalAlignment" Value="Center" />
+            </Style>
+
+            <Style x:Key="SectionTitleStyle" TargetType="TextBlock">
+                <Setter Property="Foreground" Value="{StaticResource McpText}" />
+                <Setter Property="FontWeight" Value="Bold" />
+                <Setter Property="FontSize" Value="14" />
+            </Style>
+
+            <Style x:Key="ComboStyle" TargetType="ComboBox">
+                <Setter Property="Background" Value="{StaticResource McpInputBg}" />
+                <Setter Property="BorderBrush" Value="#CBD5E1" />
+                <Setter Property="BorderThickness" Value="1" />
+                <Setter Property="Foreground" Value="{StaticResource McpText}" />
+                <Setter Property="Padding" Value="8,5" />
+                <Setter Property="FontSize" Value="13" />
+                <Setter Property="MinHeight" Value="34" />
+                <Setter Property="VerticalContentAlignment" Value="Center" />
+            </Style>
+        </ResourceDictionary>
+    </ui:FluentWindow.Resources>
+
+    <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+        </Grid.RowDefinitions>
+        <ui:TitleBar Grid.Row="0" Title="lingo-mcp 设置" />
+
+        <Grid Grid.Row="1" Margin="20,10,20,16">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="*" />
+                <RowDefinition Height="Auto" />
+            </Grid.RowDefinitions>
+
+            <StackPanel Grid.Row="0" Orientation="Horizontal" Margin="2,0,0,12">
+                <Image Source="Assets/app.png" Width="42" Height="42" Margin="0,0,12,0" />
+                <StackPanel VerticalAlignment="Center">
+                    <TextBlock Text="lingo-mcp"
+                               FontSize="24"
+                               FontWeight="Bold"
+                               Foreground="{StaticResource McpText}" />
+                    <TextBlock Text="Windows 本地视觉 GUI 自动化 MCP 服务"
+                               Foreground="{StaticResource McpMuted}"
+                               FontSize="12"
+                               Margin="0,2,0,0" />
+                </StackPanel>
+            </StackPanel>
+
+            <ScrollViewer Grid.Row="1"
+                          VerticalScrollBarVisibility="Auto"
+                          HorizontalScrollBarVisibility="Disabled"
+                          Padding="0,0,8,0">
+                <StackPanel>
+                    <Border Style="{StaticResource McpCard}" Margin="0,0,0,12">
+                        <StackPanel>
+                            <TextBlock Text="MCP 服务与 Basic 认证" Style="{StaticResource SectionTitleStyle}" />
+                            <WrapPanel Margin="0,10,0,0" VerticalAlignment="Center">
+                                <TextBlock Text="绑定地址" Style="{StaticResource FieldLabelStyle}" Margin="0,0,6,0" />
+                                <ComboBox x:Name="BindCombo"
+                                          Style="{StaticResource ComboStyle}"
+                                          Width="340"
+                                          Margin="0,0,16,0"
+                                          SelectionChanged="BindCombo_SelectionChanged" />
+                                <TextBlock Text="端口" Style="{StaticResource FieldLabelStyle}" Margin="0,0,6,0" />
+                                <ui:TextBox x:Name="PortBox"
+                                            Width="96"
+                                            MaxLength="5"
+                                            PreviewTextInput="PortBox_PreviewTextInput" />
+                            </WrapPanel>
+
+                            <CheckBox x:Name="AuthCheck"
+                                      Content="启用 Basic 认证（用户名 + Token；也支持 Authorization: Bearer &lt;token&gt;）"
+                                      Foreground="{StaticResource McpText}"
+                                      Margin="0,12,0,0"
+                                      Checked="AuthCheck_Changed"
+                                      Unchecked="AuthCheck_Changed" />
+
+                            <WrapPanel Margin="0,10,0,0" VerticalAlignment="Center">
+                                <TextBlock Text="用户名" Style="{StaticResource FieldLabelStyle}" Margin="0,0,6,0" />
+                                <ui:TextBox x:Name="UsernameBox" Width="130" Margin="0,0,14,0" />
+                                <TextBlock Text="Token" Style="{StaticResource FieldLabelStyle}" Margin="0,0,6,0" />
+                                <ui:TextBox x:Name="TokenBox"
+                                            Width="250"
+                                            FontFamily="Consolas"
+                                            Margin="0,0,8,0" />
+                                <ui:Button x:Name="GenerateTokenButton"
+                                           Content="随机生成"
+                                           Appearance="Secondary"
+                                           Margin="0,0,6,0"
+                                           Click="GenerateToken_Click" />
+                                <ui:Button x:Name="CopyTokenButton"
+                                           Content="复制"
+                                           Appearance="Secondary"
+                                           Click="CopyToken_Click" />
+                            </WrapPanel>
+
+                            <TextBlock x:Name="EndpointText"
+                                       Text="MCP 地址："
+                                       Foreground="{StaticResource McpPrimary}"
+                                       FontSize="12"
+                                       Margin="0,10,0,0" />
+                        </StackPanel>
+                    </Border>
+
+                    <Border Style="{StaticResource McpCard}" Margin="0,0,0,12">
+                        <StackPanel>
+                            <TextBlock Text="数据目录与缓存" Style="{StaticResource SectionTitleStyle}" />
+                            <WrapPanel Margin="0,10,0,0" VerticalAlignment="Center">
+                                <TextBlock Text="数据目录" Style="{StaticResource FieldLabelStyle}" Margin="0,0,6,0" />
+                                <ui:TextBox x:Name="DataDirBox" Width="570" Margin="0,0,8,0" />
+                                <ui:Button Content="浏览…" Appearance="Secondary" Click="BrowseDataDirectory_Click" />
+                            </WrapPanel>
+                            <WrapPanel Margin="0,10,0,0">
+                                <CheckBox x:Name="OcrCacheCheck"
+                                          Content="启用 OCR 缓存"
+                                          Foreground="{StaticResource McpText}"
+                                          Margin="0,0,24,0" />
+                                <CheckBox x:Name="ElementCacheCheck"
+                                          Content="启用元素识别缓存"
+                                          Foreground="{StaticResource McpText}" />
+                            </WrapPanel>
+                        </StackPanel>
+                    </Border>
+
+                    <Border Style="{StaticResource McpCard}">
+                        <StackPanel>
+                            <TextBlock Text="启动与更新" Style="{StaticResource SectionTitleStyle}" />
+                            <CheckBox x:Name="AutoStartCheck"
+                                      Content="开机自启（当前用户登录后自动在托盘运行）"
+                                      Foreground="{StaticResource McpText}"
+                                      Margin="0,10,0,0" />
+                            <WrapPanel Margin="0,10,0,0" VerticalAlignment="Center">
+                                <CheckBox x:Name="AutoUpdateCheck"
+                                          Content="自动检查并安装更新（GitHub Release，模型按 SHA256 比对）"
+                                          Foreground="{StaticResource McpText}"
+                                          Margin="0,0,20,0" />
+                                <ui:Button x:Name="CheckUpdateButton"
+                                           Content="检查更新"
+                                           Appearance="Secondary"
+                                           Click="CheckUpdate_Click" />
+                            </WrapPanel>
+                            <TextBlock x:Name="UpdateStatusText"
+                                       Text="更新状态：尚未检查更新"
+                                       Foreground="{StaticResource McpMuted}"
+                                       FontSize="12"
+                                       TextTrimming="CharacterEllipsis"
+                                       Margin="0,8,0,0" />
+                        </StackPanel>
+                    </Border>
+                </StackPanel>
+            </ScrollViewer>
+
+            <StackPanel Grid.Row="2" Margin="0,12,0,0">
+                <Border Style="{StaticResource McpCard}" Padding="12,8" Margin="0,0,0,8">
+                    <TextBlock x:Name="ServiceStatusText"
+                               Text="服务状态：已停止"
+                               Foreground="{StaticResource McpMuted}"
+                               FontSize="12"
+                               TextTrimming="CharacterEllipsis" />
+                </Border>
+                <WrapPanel VerticalAlignment="Center" Margin="0,0,0,6">
+                    <ui:Button x:Name="StartButton"
+                               Content="启动服务"
+                               Appearance="Primary"
+                               Background="#4F46E5"
+                               Foreground="White"
+                               Width="96"
+                               Margin="0,0,8,0"
+                               Click="StartButton_Click" />
+                    <ui:Button x:Name="StopButton"
+                               Content="停止服务"
+                               Appearance="Secondary"
+                               Width="96"
+                               Margin="0,0,8,0"
+                               Click="StopButton_Click" />
+                    <ui:Button x:Name="SaveButton"
+                               Content="保存设置"
+                               Appearance="Secondary"
+                               Width="96"
+                               Margin="0,0,8,0"
+                               Click="SaveButton_Click" />
+                    <ui:Button x:Name="ExitButton"
+                               Content="退出"
+                               Appearance="Danger"
+                               Width="80"
+                               Click="ExitButton_Click" />
+                </WrapPanel>
+                <TextBlock x:Name="MessageText"
+                           Text="关闭窗口会最小化到托盘，服务继续在后台运行。"
+                           Foreground="{StaticResource McpMuted}"
+                           FontSize="12"
+                           TextTrimming="CharacterEllipsis" />
+            </StackPanel>
+        </Grid>
+    </Grid>
+</ui:FluentWindow>

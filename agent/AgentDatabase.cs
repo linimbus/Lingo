@@ -7,7 +7,7 @@ namespace LingoAgent;
 /// <summary>Central SQLite database bootstrap, connection pragmas and schema migrations.</summary>
 public static class AgentDatabase
 {
-    public const int CurrentSchemaVersion = 2;
+    public const int CurrentSchemaVersion = 3;
 
     private static readonly ConcurrentDictionary<string, object> InitLocks =
         new(StringComparer.OrdinalIgnoreCase);
@@ -184,6 +184,15 @@ public static class AgentDatabase
                     ON sessions(updated_at);
                 """);
             version = 2;
+        }
+
+        if (version < 3)
+        {
+            Execute(connection, transaction, """
+                ALTER TABLE sessions ADD COLUMN context_compressed_count INTEGER NOT NULL DEFAULT 0;
+                ALTER TABLE sessions ADD COLUMN last_trajectory_json TEXT NOT NULL DEFAULT '';
+                """);
+            version = 3;
         }
 
         Execute(connection, transaction, $"PRAGMA user_version = {version};");

@@ -3,6 +3,7 @@
                  xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
                  xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
                  Title="LinGo Agent"
+                 Icon="Assets/app.ico"
                  Width="1240"
                  Height="800"
                  MinWidth="1000"
@@ -13,6 +14,14 @@
                  Background="{StaticResource AgentBg}"
                  FontFamily="Microsoft YaHei UI">
     <Grid>
+        <Grid.ContextMenu>
+            <ContextMenu>
+                <MenuItem Header="系统设置（模型 / MCP / 语音）" Click="Settings_Click" />
+                <Separator />
+                <MenuItem Header="动作链记忆" Click="Memory_Click" />
+                <MenuItem Header="回放当前会话" Click="Replay_Click" />
+            </ContextMenu>
+        </Grid.ContextMenu>
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
             <RowDefinition Height="*" />
@@ -39,27 +48,43 @@
                     </StackPanel>
 
                     <StackPanel DockPanel.Dock="Bottom" Margin="0,12,0,0">
-                        <ui:Button Content="＋ 新建会话"
-                                   Appearance="Primary"
-                                   Height="38"
-                                   HorizontalAlignment="Stretch"
-                                   Click="NewSession_Click" />
-                        <Grid Margin="0,8,0,0">
+                        <Grid>
                             <Grid.ColumnDefinitions>
-                                <ColumnDefinition />
-                                <ColumnDefinition />
+                                <ColumnDefinition Width="1.25*" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="0.9*" />
                             </Grid.ColumnDefinitions>
                             <ui:Button Grid.Column="0"
+                                       Content="新建会话"
+                                       Appearance="Primary"
+                                       Height="34"
+                                       FontSize="12"
+                                       Padding="4,0"
+                                       Margin="0,0,4,0"
+                                       Click="NewSession_Click" />
+                            <ui:Button Grid.Column="1"
                                        Content="重命名"
                                        Appearance="Secondary"
+                                       Height="34"
+                                       FontSize="12"
+                                       Padding="4,0"
                                        Margin="0,0,4,0"
                                        Click="RenameSession_Click" />
-                            <ui:Button Grid.Column="1"
+                            <ui:Button Grid.Column="2"
                                        Content="删除"
                                        Appearance="Danger"
-                                       Margin="4,0,0,0"
+                                       Height="34"
+                                       FontSize="12"
+                                       Padding="4,0"
                                        Click="DeleteSession_Click" />
                         </Grid>
+                        <ui:Button x:Name="SystemSettingsButton"
+                                   Content="系统设置"
+                                   Appearance="Secondary"
+                                   Height="36"
+                                   HorizontalAlignment="Stretch"
+                                   Margin="0,8,0,0"
+                                   Click="Settings_Click" />
                     </StackPanel>
 
                     <Grid>
@@ -180,20 +205,41 @@
                                 <ui:Button x:Name="ResumeCheckpointButton"
                                            Content="恢复任务"
                                            Appearance="Caution"
-                                           Margin="0,0,8,0"
+                                           Margin="0,0,6,0"
                                            Visibility="Collapsed"
                                            Click="ResumeCheckpoint_Click" />
+                                <ui:Button x:Name="CreateActionChainButton"
+                                           Content="创建动作链"
+                                           Appearance="Secondary"
+                                           Margin="0,0,6,0"
+                                           Click="CreateActionChain_Click" />
+                                <ui:Button x:Name="ContextButton"
+                                           Content="上下文 0%"
+                                           Appearance="Secondary"
+                                           Margin="0,0,6,0"
+                                           ToolTip="查看上下文占用并压缩上下文"
+                                           Click="ContextButton_Click" />
                                 <ui:Button Content="动作链记忆"
                                            Appearance="Secondary"
-                                           Margin="0,0,8,0"
+                                           Margin="0,0,6,0"
                                            Click="Memory_Click" />
                                 <ui:Button Content="回放当前会话"
                                            Appearance="Secondary"
-                                           Margin="0,0,8,0"
+                                           Margin="0,0,6,0"
                                            Click="Replay_Click" />
-                                <ui:Button Content="模型 / MCP / 语音设置"
-                                           Appearance="Primary"
-                                           Click="Settings_Click" />
+                                <CheckBox x:Name="DebugSwitch"
+                                          Content="调试"
+                                          IsChecked="False"
+                                          VerticalAlignment="Center"
+                                          Foreground="{StaticResource AgentText}"
+                                          Margin="4,0,6,0"
+                                          ToolTip="显示 OCR、元素识别、思考、动作与校验等调试信息"
+                                          Checked="DebugSwitch_Changed"
+                                          Unchecked="DebugSwitch_Changed" />
+                                <ui:Button x:Name="DebugFoldButton"
+                                           Content="展开调试"
+                                           Appearance="Secondary"
+                                           Click="DebugFold_Click" />
                             </StackPanel>
                         </Grid>
 
@@ -309,7 +355,7 @@
                                     BorderThickness="0"
                                     Background="Transparent"
                                     FontSize="14"
-                                    PlaceholderText="输入任务，例如：打开记事本并输入 hello...（Ctrl+Enter 发送）"
+                                    PlaceholderText="输入任务，例如：打开记事本并输入 hello...（Enter 发送，Shift+Enter 换行）"
                                     PreviewKeyDown="InputBox_PreviewKeyDown" />
                         <ui:Button x:Name="SendButton"
                                    Grid.Column="2"

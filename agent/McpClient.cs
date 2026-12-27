@@ -50,6 +50,24 @@ public sealed class McpClient
 
     public string HealthUrl { get; }
 
+    /// <summary>True when the MCP server runs in the same local desktop context as this Agent.</summary>
+    public bool IsLocalEndpoint => IsLocalUrl(McpUrl);
+
+    public static bool IsLocalUrl(string? url)
+    {
+        if (!Uri.TryCreate((url ?? string.Empty).Trim(), UriKind.Absolute, out Uri? uri))
+        {
+            return false;
+        }
+
+        if (uri.IsLoopback)
+        {
+            return true;
+        }
+
+        return string.Equals(uri.Host, Environment.MachineName, StringComparison.OrdinalIgnoreCase);
+    }
+
     public static string NormalizeMcpUrl(string url)
     {
         string trimmed = (url ?? string.Empty).Trim().TrimEnd('/');
@@ -255,7 +273,7 @@ public sealed class McpClient
                 ["clientInfo"] = new JsonObject
                 {
                     ["name"] = "lingo-agent",
-                    ["version"] = "1.3.0",
+                    ["version"] = "1.3.2",
                 },
             };
             for (int attempt = 0; attempt < 2; attempt++)

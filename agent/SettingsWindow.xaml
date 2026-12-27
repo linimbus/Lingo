@@ -220,13 +220,12 @@
                                     <RowDefinition Height="Auto" />
                                     <RowDefinition Height="Auto" />
                                     <RowDefinition Height="Auto" />
+                                    <RowDefinition Height="Auto" />
                                 </Grid.RowDefinitions>
                                 <TextBlock Grid.Row="0" Grid.Column="0" Text="最大步数" Style="{StaticResource FieldLabelStyle}" Margin="0,0,12,14" />
                                 <ui:TextBox x:Name="MaxStepsBox" Grid.Row="0" Grid.Column="1" Width="260" HorizontalAlignment="Left" Margin="0,0,0,12" />
                                 <TextBlock Grid.Row="1" Grid.Column="0" Text="动作最大重试次数" Style="{StaticResource FieldLabelStyle}" Margin="0,0,12,14" />
                                 <ui:TextBox x:Name="MaxRetriesBox" Grid.Row="1" Grid.Column="1" Width="260" HorizontalAlignment="Left" Margin="0,0,0,12" />
-                                <TextBlock Grid.Row="2" Grid.Column="0" Text="最大运行时长 (分钟)" Style="{StaticResource FieldLabelStyle}" Margin="0,0,12,14" />
-                                <ui:TextBox x:Name="MaxDurationBox" Grid.Row="2" Grid.Column="1" Width="260" HorizontalAlignment="Left" Margin="0,0,0,12" />
                                 <CheckBox x:Name="SaveScreenshotsBox" Grid.Row="3" Grid.Column="1" Content="保存每步观察 / 校验截图到数据目录（用于回放）" Margin="0,0,0,12" Foreground="{StaticResource AgentText}" />
                                 <CheckBox x:Name="LoopGuardBox" Grid.Row="4" Grid.Column="1" Content="启用循环保护（重复动作 / 界面无变化 / 最大步数）" Margin="0,0,0,12" Foreground="{StaticResource AgentText}" />
                                 <TextBlock Grid.Row="5" Grid.Column="0" Text="语音语言" Style="{StaticResource FieldLabelStyle}" Margin="0,0,12,14" />

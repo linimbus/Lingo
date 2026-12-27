@@ -1,10 +1,12 @@
 using System.Drawing;
+using System.IO;
 using System.Windows.Forms;
+using System.Windows.Threading;
 
 namespace LingoMcp;
 
-/// <summary>Tray application context that owns the long-running MCP server and settings window.</summary>
-public sealed class McpApplicationContext : ApplicationContext
+/// <summary>Tray context that owns the long-running MCP server and WPF settings window.</summary>
+public sealed class McpApplicationContext
 {
     private readonly McpSettingsStore _store;
     private readonly McpChainBridge _bridge;
@@ -14,11 +16,11 @@ public sealed class McpApplicationContext : ApplicationContext
     private readonly ContextMenuStrip _trayMenu;
     private readonly ToolStripMenuItem _toggleServerItem;
     private readonly CancellationTokenSource _lifetimeCts = new();
-    private readonly Control _uiInvoker;
+    private readonly Dispatcher _uiDispatcher;
     private readonly Icon _appIcon;
     private readonly Icon _updateIcon;
     private McpSettings _settings;
-    private SettingsForm? _form;
+    private SettingsWindow? _form;
     private bool _exiting;
     private bool _trayBalloonShown;
     private string? _lastServerError;
@@ -27,8 +29,7 @@ public sealed class McpApplicationContext : ApplicationContext
     {
         _store = store;
         _settings = settings.Clone();
-        _uiInvoker = new Control();
-        _ = _uiInvoker.Handle;
+        _uiDispatcher = System.Windows.Application.Current?.Dispatcher ?? Dispatcher.CurrentDispatcher;
         _bridge = new McpChainBridge(_store, _settings);
         _server = new McpServerHost(_store, _bridge);
         _updates = new McpUpdateService(_bridge);
@@ -113,24 +114,26 @@ public sealed class McpApplicationContext : ApplicationContext
             return;
         }
 
-        if (_form is null || _form.IsDisposed)
+        if (_form is null)
         {
-            _form = new SettingsForm(this);
+            _form = new SettingsWindow(this);
         }
 
-        if (!_form.Visible)
+        if (!_form.IsVisible)
         {
             _form.ReloadFromSettings();
             _form.Show();
         }
 
-        if (_form.WindowState == FormWindowState.Minimized)
+        if (_form.WindowState == System.Windows.WindowState.Minimized)
         {
-            _form.WindowState = FormWindowState.Normal;
+            _form.WindowState = System.Windows.WindowState.Normal;
         }
 
         _form.Activate();
-        _form.BringToFront();
+        _form.Topmost = true;
+        _form.Topmost = false;
+        _form.Focus();
     }
 
     public void NotifyMinimizedToTray()
@@ -191,18 +194,18 @@ public sealed class McpApplicationContext : ApplicationContext
     {
         try
         {
-            if (_uiInvoker.IsDisposed)
+            if (_uiDispatcher.HasShutdownStarted)
             {
                 return;
             }
 
-            if (_uiInvoker.InvokeRequired)
+            if (_uiDispatcher.CheckAccess())
             {
-                _uiInvoker.BeginInvoke(new Action(() => ApplyTrayUpdateIndicator(available)));
+                ApplyTrayUpdateIndicator(available);
             }
             else
             {
-                ApplyTrayUpdateIndicator(available);
+                _uiDispatcher.BeginInvoke(new Action(() => ApplyTrayUpdateIndicator(available)));
             }
         }
         catch
@@ -366,18 +369,18 @@ public sealed class McpApplicationContext : ApplicationContext
     {
         try
         {
-            if (_uiInvoker.IsDisposed)
+            if (_uiDispatcher.HasShutdownStarted)
             {
                 return;
             }
 
-            if (_uiInvoker.InvokeRequired)
+            if (_uiDispatcher.CheckAccess())
             {
-                _uiInvoker.BeginInvoke(new Action(ExitApplication));
+                ExitApplication();
             }
             else
             {
-                ExitApplication();
+                _uiDispatcher.BeginInvoke(new Action(ExitApplication));
             }
         }
         catch
@@ -425,24 +428,15 @@ public sealed class McpApplicationContext : ApplicationContext
 
         try
         {
-            if (_form is not null && !_form.IsDisposed)
+            if (_form is not null)
             {
                 _form.CloseForExit();
-                _form.Dispose();
+                _form = null;
             }
         }
         catch
         {
-            // ignore form disposal failures
-        }
-
-        try
-        {
-            _uiInvoker.Dispose();
-        }
-        catch
-        {
-            // ignore invoker disposal failures
+            // ignore window disposal failures
         }
 
         try
@@ -455,6 +449,13 @@ public sealed class McpApplicationContext : ApplicationContext
             // ignore icon disposal failures
         }
 
-        ExitThread();
+        try
+        {
+            System.Windows.Application.Current?.Shutdown();
+        }
+        catch
+        {
+            // ignore shutdown failures
+        }
     }
 }

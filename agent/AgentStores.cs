@@ -250,7 +250,6 @@ public sealed class ConfigStore
         config.McpServers ??= new List<McpServerProfile>();
         config.MaxSteps = Math.Clamp(config.MaxSteps, 1, 200);
         config.MaxRetriesPerAction = Math.Clamp(config.MaxRetriesPerAction, 0, 10);
-        config.MaxDurationMinutes = Math.Clamp(config.MaxDurationMinutes, 1, 240);
         config.ArtifactRetentionDays = Math.Clamp(config.ArtifactRetentionDays, 1, 3650);
         config.VoiceLanguage = (config.VoiceLanguage ?? string.Empty).Trim();
 
@@ -475,6 +474,8 @@ public sealed class SessionStore
             }
 
             session.Messages ??= new List<ChatMessage>();
+            session.ContextCompressedCount = Math.Clamp(session.ContextCompressedCount, 0, session.Messages.Count);
+            session.LastTrajectoryJson ??= string.Empty;
             session.UpdatedAt = DateTime.Now;
             using (SqliteConnection connection = AgentDatabase.Open(_databasePath))
             {
@@ -575,7 +576,8 @@ public sealed class SessionStore
         sessionCommand.CommandText = """
             SELECT id, title, llm_profile_id, mcp_server_id, archived,
                    created_at, updated_at, context_summary,
-                   checkpoint_goal, checkpoint_task_id, checkpoint_step, checkpoint_updated_at
+                   checkpoint_goal, checkpoint_task_id, checkpoint_step, checkpoint_updated_at,
+                   context_compressed_count, last_trajectory_json
             FROM sessions;
             """;
         using SqliteDataReader sessionReader = sessionCommand.ExecuteReader();
@@ -593,6 +595,8 @@ public sealed class SessionStore
                 CreatedAt = AgentDatabase.ParseDateTime(sessionReader.GetString(5), now),
                 UpdatedAt = AgentDatabase.ParseDateTime(sessionReader.GetString(6), now),
                 ContextSummary = sessionReader.GetString(7),
+                ContextCompressedCount = sessionReader.GetInt32(12),
+                LastTrajectoryJson = sessionReader.GetString(13),
                 CheckpointGoal = sessionReader.GetString(8),
                 CheckpointTaskId = sessionReader.GetString(9),
                 CheckpointStep = sessionReader.GetInt32(10),
@@ -617,11 +621,13 @@ public sealed class SessionStore
                 INSERT INTO sessions (
                     id, title, llm_profile_id, mcp_server_id, archived,
                     created_at, updated_at, context_summary,
-                    checkpoint_goal, checkpoint_task_id, checkpoint_step, checkpoint_updated_at)
+                    checkpoint_goal, checkpoint_task_id, checkpoint_step, checkpoint_updated_at,
+                    context_compressed_count, last_trajectory_json)
                 VALUES (
                     @id, @title, @llm_profile_id, @mcp_server_id, @archived,
                     @created_at, @updated_at, @context_summary,
-                    @checkpoint_goal, @checkpoint_task_id, @checkpoint_step, @checkpoint_updated_at)
+                    @checkpoint_goal, @checkpoint_task_id, @checkpoint_step, @checkpoint_updated_at,
+                    @context_compressed_count, @last_trajectory_json)
                 ON CONFLICT(id) DO UPDATE SET
                     title = excluded.title,
                     llm_profile_id = excluded.llm_profile_id,
@@ -632,7 +638,9 @@ public sealed class SessionStore
                     checkpoint_goal = excluded.checkpoint_goal,
                     checkpoint_task_id = excluded.checkpoint_task_id,
                     checkpoint_step = excluded.checkpoint_step,
-                    checkpoint_updated_at = excluded.checkpoint_updated_at;
+                    checkpoint_updated_at = excluded.checkpoint_updated_at,
+                    context_compressed_count = excluded.context_compressed_count,
+                    last_trajectory_json = excluded.last_trajectory_json;
                 """;
             upsert.Parameters.AddWithValue("@id", session.Id);
             upsert.Parameters.AddWithValue("@title", session.Title ?? "新会话");
@@ -649,6 +657,8 @@ public sealed class SessionStore
                 session.CheckpointUpdatedAt.HasValue
                     ? AgentDatabase.FormatDateTime(session.CheckpointUpdatedAt.Value)
                     : DBNull.Value);
+            upsert.Parameters.AddWithValue("@context_compressed_count", session.ContextCompressedCount);
+            upsert.Parameters.AddWithValue("@last_trajectory_json", session.LastTrajectoryJson ?? string.Empty);
             upsert.ExecuteNonQuery();
         }
 

@@ -91,6 +91,7 @@ public static class ContextBuilder
         context.AppendLine();
         context.AppendLine("=== 最近对话/步骤 ===");
         IReadOnlyList<ChatMessage> recent = session.Messages
+            .Skip(Math.Clamp(session.ContextCompressedCount, 0, session.Messages.Count))
             .Where(m => m.Role is "user" or "assistant" or "action" or "verification" or "error" or "thought")
             .TakeLast(recentLimit)
             .ToList();
@@ -170,6 +171,35 @@ public static class ContextBuilder
 
         messages.Add(new LlmMessage("user", contextText));
         return messages;
+    }
+
+    public static int EstimateUsedTokens(SessionRecord session, string? currentGoal = null)
+    {
+        int tokens = TokenEstimator.EstimateTokens(SystemPrompt);
+        if (!string.IsNullOrWhiteSpace(currentGoal))
+        {
+            tokens += TokenEstimator.EstimateTokens(currentGoal) + 8;
+        }
+
+        if (!string.IsNullOrWhiteSpace(session.ContextSummary))
+        {
+            tokens += TokenEstimator.EstimateTokens(session.ContextSummary) + 16;
+        }
+
+        int start = Math.Clamp(session.ContextCompressedCount, 0, session.Messages.Count);
+        foreach (ChatMessage message in session.Messages.Skip(start))
+        {
+            if (message.Role is not ("user" or "assistant" or "action" or "verification" or "error" or "thought"))
+            {
+                continue;
+            }
+
+            tokens += TokenEstimator.EstimateTokens(message.Content) + 8;
+        }
+
+        // Reserve a small allowance for current observation, memories and prompt scaffolding.
+        tokens += 600;
+        return Math.Max(1, tokens);
     }
 
     public static void UpdateSummary(SessionRecord session, string line, int maxChars = 2400)

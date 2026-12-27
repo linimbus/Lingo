@@ -27,7 +27,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tests\run-tests.ps1 -KeepTem
 powershell -NoProfile -ExecutionPolicy Bypass -File tests\run-tests.ps1 -SkipScreenshot
 ```
 
-- Agent 核心测试：`dotnet run --project tests\AgentTests\AgentTests.csproj`（覆盖 SQLite 配置 / 会话持久化、数据库备份与 JSON 导出 / 导入、DPAPI 加密、SQLite 动作链记忆 CRUD/检索、动作安全校验、敏感动作策略、语义校验、token 预算、MCP 不确定性标记等）。
+- Agent 核心测试：`dotnet run --project tests\AgentTests\AgentTests.csproj`（覆盖 SQLite 配置 / 会话持久化、数据库备份与 JSON 导出 / 导入、任务轨迹压缩/快照与纠错要点学习、上下文压缩裁剪、DPAPI 加密、SQLite 动作链记忆 CRUD/检索、动作安全校验、敏感动作策略、语义校验、token 预算、MCP 不确定性标记等）。
 
 - Exit code `0`: all non-skipped tests passed.
 - Exit code `1`: at least one test failed.

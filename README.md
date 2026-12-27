@@ -190,7 +190,7 @@ Lingo/
 │  ├─ Program.Help.cs            # 帮助文本
 │  ├─ App/                       # 设置、路径与日志
 │  ├─ Core/                      # OCR、元素检测、截屏、模型与数据结构
-│  ├─ Mcp/                       # 独立 MCP 服务项目、设置界面、托盘与自动更新
+│  ├─ Mcp/                       # 独立 MCP 服务项目、WPF UI 设置界面、托盘与自动更新
 │  │  ├─ Lingo.Mcp.csproj
 │  │  ├─ Program.cs              # --headless / --tray / 设置界面入口
 │  │  ├─ McpServerHost.cs        # Kestrel HTTP MCP JSON-RPC 服务与 Basic 认证
@@ -244,22 +244,22 @@ Models/
 
 ## 部署步骤
 
-以下以发布包 `1.3.0`、部署目录 `D:\LingoCLI` 为例：
+以下以发布包 `1.3.2`、部署目录 `D:\LingoCLI` 为例：
 
 1. 从 GitHub Release 下载 `lingo-cli-<版本>.zip` 和 `lingo-models-<版本>.zip`。
 2. 解压 CLI zip。CLI zip 内包含一个顶层目录 `lingo-cli-<版本>\`，确保最终的 `lingo-cli.exe`、`SKILL.md` 等文件位于部署目录中：
 
 ```powershell
 New-Item -ItemType Directory -Force D:\LingoCLI | Out-Null
-Expand-Archive .\lingo-cli-1.3.0.zip -DestinationPath D:\LingoCLI -Force
-Move-Item D:\LingoCLI\lingo-cli-1.3.0\* D:\LingoCLI -Force
-Remove-Item D:\LingoCLI\lingo-cli-1.3.0 -Recurse -Force
+Expand-Archive .\lingo-cli-1.3.2.zip -DestinationPath D:\LingoCLI -Force
+Move-Item D:\LingoCLI\lingo-cli-1.3.2\* D:\LingoCLI -Force
+Remove-Item D:\LingoCLI\lingo-cli-1.3.2 -Recurse -Force
 ```
 
 3. 将模型包解压到 `SKILL.md`（以及 `lingo-cli.exe`）所在的目录。模型包内自带 `Models\` 顶层目录，解压后应得到 `Models\icon_detect_v3.onnx`：
 
 ```powershell
-Expand-Archive .\lingo-models-1.3.0.zip -DestinationPath D:\LingoCLI -Force
+Expand-Archive .\lingo-models-1.3.2.zip -DestinationPath D:\LingoCLI -Force
 ```
 
 4. 验证部署环境与模型状态：
@@ -359,7 +359,7 @@ CLI zip 含 `lingo-cli.exe`、.NET 运行库、ONNX Runtime 原生库与 `SKILL.
 
 MCP 版本提供：
 
-- 简单设置界面：绑定 IP、端口、Basic 认证用户名/Token、数据目录、OCR/元素识别缓存开关、开机自启、自动更新
+- WPF + WPF UI（Fluent）设置界面，支持 PerMonitorV2 DPI 自适应：绑定 IP、端口、Basic 认证用户名/Token、数据目录、OCR/元素识别缓存开关、开机自启、自动更新；关闭窗口后最小化到托盘继续运行
 - 绑定地址可选 `127.0.0.1`（本地 IPv4）、`::1`（本地 IPv6）、`0.0.0.0` / `::`（所有网卡），以及自动枚举的系统当前 IPv4/IPv6 地址
 - Basic 认证：默认开启，用户名默认 `lingo`，Token 可一键随机生成/复制；同时兼容 `Authorization: Bearer <token>`
 - 托盘常驻运行，关闭设置窗口后服务继续在后台运行
@@ -478,7 +478,7 @@ GET  http://127.0.0.1:8765/health
   "result": {
     "protocolVersion": "2025-03-26",
     "capabilities": { "tools": { "listChanged": false } },
-    "serverInfo": { "name": "lingo-mcp", "version": "1.3.0" },
+    "serverInfo": { "name": "lingo-mcp", "version": "1.3.2" },
     "instructions": "lingo-mcp runs Windows local visual GUI automation action chains. Call lingo_run_chain with the same JSON object accepted by lingo-cli (steps is required). ..."
   }
 }
@@ -677,11 +677,13 @@ publish\
 
 - 多 LLM 模型配置（OpenAI Compatible，适配本地 9B 模型）与多 MCP 服务器管理
 - 多会话管理，每个会话独立选择 LLM 模型和 MCP 服务器
-- 文字与 Windows 系统语音输入（STT）
+- 文字与 Windows 系统语音输入（STT；UWP 语音隐私策略不可用时自动回退到桌面 SAPI 语音识别）
 - 通过 `lingo-mcp` 的 `lingo_run_chain` 完成界面采集、动作执行与动作后校验
 - 上下文压缩（token 级估算预算）、JSON/安全校验、语义化动作后校验、重试换策略、循环保护、人工接管
 - 统一 SQLite 数据库 `agent.db`：保存模型 / MCP / 通用配置、会话与消息、任务检查点以及可命名的已验证动作链长期记忆；设置界面支持数据库备份与 JSON 导出 / 导入。动作链记忆跨会话 / MCP 共享，可被模型通过 `decision="memory"` 直接调用 MCP 执行；会话中模型也可通过 `decision="remember"` 提出新建/修改建议并询问用户确认后写入；界面中支持搜索、查看、修改、删除和测试执行
-- 安全与可靠性：DPAPI 加密 API Key / Token、敏感动作确认、锁屏检测、MCP 连接池与自动重连、动作超时幂等保护、任务检查点恢复、截图保留期清理
+- 任务轨迹学习：执行过程中保存已验证成功步骤与纠错要点，任务完成后默认不再主动提醒；用户可通过会话上方「创建动作链」按钮主动整理并保存为长期记忆
+- 会话辅助：调试开关默认折叠 OCR/元素识别/思考/动作/校验等调试信息；上下文百分比按当前模型上下文窗口计算，点击可确认压缩上下文；设置入口位于会话列表下方「系统设置」和程序右击菜单
+- 安全与可靠性：DPAPI 加密 API Key / Token、敏感动作确认、锁屏检测、MCP 连接池与自动重连、动作超时幂等保护、任务检查点恢复、截图保留期清理；兼容推理模型空内容回退（`reasoning_effort=none` / 扩大 `max_tokens`）
 - 会话日志、步骤截图与历史回放
 
 从 GitHub Release 下载 `lingo-agent-<版本>.zip`，解压后运行 `lingo-agent.exe`（需要 .NET 10 Desktop Runtime）。首次启动会在 `%APPDATA%\LingoAgent\agent.db` 直接创建 SQLite 数据库，并尝试导入本机 `%APPDATA%\LingoControl\mcp.json` 的 MCP 配置；在设置中配置 LLM 与 MCP 后即可新建会话开始任务。

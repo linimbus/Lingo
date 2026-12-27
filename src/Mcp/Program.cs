@@ -1,4 +1,4 @@
-using System.Windows.Forms;
+using System.IO;
 using LingoControl.App;
 
 namespace LingoMcp;
@@ -32,11 +32,11 @@ internal static class Program
                 return 1;
             }
 
-            MessageBox.Show(
+            System.Windows.MessageBox.Show(
                 "无法读取或保存 lingo-mcp 设置：" + ex.Message,
                 "lingo-mcp",
-                MessageBoxButtons.OK,
-                MessageBoxIcon.Error);
+                System.Windows.MessageBoxButton.OK,
+                System.Windows.MessageBoxImage.Error);
             return 1;
         }
 
@@ -54,11 +54,17 @@ internal static class Program
             }
         }
 
-        Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
-        Application.EnableVisualStyles();
-        Application.SetCompatibleTextRenderingDefault(false);
-        using var context = new McpApplicationContext(store, settings, startHidden: tray);
-        Application.Run(context);
+        var app = new System.Windows.Application
+        {
+            ShutdownMode = System.Windows.ShutdownMode.OnExplicitShutdown,
+        };
+        McpApplicationContext? context = null;
+        app.Startup += (_, _) =>
+        {
+            context = new McpApplicationContext(store, settings, startHidden: tray);
+            app.Properties["McpApplicationContext"] = context;
+        };
+        app.Run();
         return 0;
     }
 
