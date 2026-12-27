@@ -1,0 +1,148 @@
+<ui:FluentWindow x:Class="LingoAgent.ActionChainWindow"
+                 xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                 xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+                 xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
+                 Title="动作链记忆"
+                 Width="1100"
+                 Height="760"
+                 MinWidth="960"
+                 MinHeight="660"
+                 ShowInTaskbar="False"
+                 WindowStartupLocation="CenterOwner"
+                 ExtendsContentIntoTitleBar="True"
+                 WindowBackdropType="Mica"
+                 Background="{StaticResource AgentBg}"
+                 FontFamily="Microsoft YaHei UI">
+    <Grid>
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+        </Grid.RowDefinitions>
+        <ui:TitleBar Grid.Row="0" Title="动作链记忆" />
+
+        <Grid Grid.Row="1" Margin="20,10,20,16">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="*" />
+            </Grid.RowDefinitions>
+
+            <StackPanel Grid.Row="0" Margin="2,0,0,14">
+                <TextBlock Text="已验证动作链记忆" FontSize="24" FontWeight="Bold" Foreground="{StaticResource AgentText}" />
+                <TextBlock Text="使用 SQLite 长期保存可复用的 MCP 动作链，可跨会话和 MCP 服务器共享；支持查看、修改、删除和直接执行。"
+                           Foreground="{StaticResource AgentMuted}"
+                           FontSize="12"
+                           Margin="0,4,0,0" />
+            </StackPanel>
+
+            <Grid Grid.Row="1">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="290" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+
+                <Border Grid.Column="0" Style="{StaticResource AgentCard}" Padding="10" Margin="0,0,12,0">
+                    <Grid>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="*" />
+                            <RowDefinition Height="Auto" />
+                        </Grid.RowDefinitions>
+                        <ui:TextBox x:Name="SearchBox"
+                                    Grid.Row="0"
+                                    PlaceholderText="搜索名称 / 概要 / JSON，按 Enter 搜索"
+                                    Margin="0,0,0,8"
+                                    KeyDown="SearchBox_KeyDown" />
+                        <ListBox x:Name="MemoryList"
+                                 Grid.Row="1"
+                                 BorderThickness="0"
+                                 Background="Transparent"
+                                 SelectionChanged="MemoryList_SelectionChanged"
+                                 HorizontalContentAlignment="Stretch"
+                                 ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+                            <ListBox.ItemTemplate>
+                                <DataTemplate>
+                                    <StackPanel Margin="2,4">
+                                        <TextBlock Text="{Binding Name}" FontWeight="SemiBold" Foreground="{StaticResource AgentText}" TextTrimming="CharacterEllipsis" />
+                                        <TextBlock Text="{Binding Summary}" Foreground="{StaticResource AgentMuted}" FontSize="11" TextWrapping="Wrap" Margin="0,2,0,0" />
+                                        <TextBlock Text="{Binding UsageText}" Foreground="#94A3B8" FontSize="10" Margin="0,3,0,0" />
+                                    </StackPanel>
+                                </DataTemplate>
+                            </ListBox.ItemTemplate>
+                        </ListBox>
+                        <UniformGrid Grid.Row="2" Columns="2" Margin="0,10,0,0">
+                            <ui:Button Content="新增记忆" Appearance="Primary" Margin="0,0,4,0" Click="New_Click" />
+                            <ui:Button Content="刷新" Appearance="Secondary" Margin="4,0,0,0" Click="Refresh_Click" />
+                        </UniformGrid>
+                    </Grid>
+                </Border>
+
+                <Border Grid.Column="1" Style="{StaticResource AgentCard}" Padding="16">
+                    <Grid>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="*" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="Auto" />
+                        </Grid.RowDefinitions>
+
+                        <TextBlock Grid.Row="0" Text="名称" Style="{StaticResource FieldLabelStyle}" Margin="0,0,0,4" />
+                        <ui:TextBox x:Name="NameBox" Grid.Row="1" Margin="0,0,0,10" />
+
+                        <TextBlock Grid.Row="2" Text="概要说明" Style="{StaticResource FieldLabelStyle}" Margin="0,0,0,4" />
+                        <ui:TextBox x:Name="SummaryBox" Grid.Row="3" AcceptsReturn="True" TextWrapping="Wrap" MinHeight="56" Margin="0,0,0,10" />
+
+                        <Grid Grid.Row="4">
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto" />
+                                <RowDefinition Height="*" />
+                            </Grid.RowDefinitions>
+                            <Grid Grid.Row="0" Margin="0,0,0,4">
+                                <TextBlock Text="动作链 JSON（可直接传给 lingo_run_chain）" Style="{StaticResource FieldLabelStyle}" HorizontalAlignment="Left" />
+                                <ui:Button Content="格式化 JSON" Appearance="Secondary" Height="26" Padding="8,2" HorizontalAlignment="Right" Click="FormatJson_Click" />
+                            </Grid>
+                            <Border Grid.Row="1" Background="#0F172A" CornerRadius="10" Padding="4">
+                                <TextBox x:Name="ChainJsonBox"
+                                         AcceptsReturn="True"
+                                         AcceptsTab="True"
+                                         TextWrapping="NoWrap"
+                                         VerticalScrollBarVisibility="Auto"
+                                         HorizontalScrollBarVisibility="Auto"
+                                         FontFamily="Consolas"
+                                         FontSize="13"
+                                         Foreground="#E2E8F0"
+                                         Background="Transparent"
+                                         BorderThickness="0"
+                                         Padding="8"
+                                         CaretBrush="White" />
+                            </Border>
+                        </Grid>
+
+                        <TextBlock x:Name="MetaText" Grid.Row="5" Text="" Foreground="{StaticResource AgentMuted}" FontSize="11" Margin="0,8,0,6" />
+
+                        <Grid Grid.Row="6" Margin="0,4,0,8">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="220" />
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock Grid.Column="0" Text="MCP 服务器" Style="{StaticResource FieldLabelStyle}" Margin="0,0,8,0" />
+                            <ComboBox x:Name="ExecuteMcpCombo" Grid.Column="1" Style="{StaticResource ComboStyle}" Margin="0,0,10,0" />
+                            <ui:Button x:Name="ExecuteButton" Grid.Column="2" Content="通过 MCP 执行" Appearance="Secondary" Margin="0,0,10,0" Click="Execute_Click" />
+                            <TextBlock x:Name="StatusText" Grid.Column="3" Text="" Foreground="{StaticResource AgentMuted}" FontSize="12" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+                        </Grid>
+
+                        <StackPanel Grid.Row="7" Orientation="Horizontal" HorizontalAlignment="Right">
+                            <ui:Button Grid.Column="0" Content="删除" Appearance="Danger" Width="86" Margin="0,0,10,0" Click="Delete_Click" />
+                            <ui:Button Grid.Column="1" Content="保存修改" Appearance="Primary" Width="110" Click="Save_Click" />
+                        </StackPanel>
+                    </Grid>
+                </Border>
+            </Grid>
+        </Grid>
+    </Grid>
+</ui:FluentWindow>

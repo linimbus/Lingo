@@ -14,6 +14,8 @@
 
 > 另提供与 CLI 独立打包的常驻 MCP 服务 `lingo-mcp.exe`：带设置界面、Basic Token 认证、开机自启、数据目录/缓存和 GitHub Release 自动更新，输入输出与 CLI 完全兼容。详见下文[「MCP 服务（lingo-mcp）」](#mcp-服务lingo-mcp)章节。
 
+> 同时提供独立开发的 Windows 桌面应用 **LinGo Agent**（WPF + WPF UI）：通过 `lingo-mcp` 执行自然语言桌面任务，支持多 LLM / 多 MCP / 多会话、Windows 系统语音输入、SQLite 动作链长期记忆与安全确认。详见下文[「LinGo Agent（独立桌面 Agent）」](#lingo-agent独立桌面-agent)章节，独立发布包为 `lingo-agent-<版本>.zip`。
+
 ## 统一输入方式
 
 ```powershell
@@ -199,12 +201,18 @@ Lingo/
 │  └─ Lingo.csproj
 ├─ docs/gui-chain.schema.json    # 统一动作链 JSON Schema（CLI/MCP 共用）
 ├─ docs/marketing/               # 小红书、知乎介绍文档与知乎封面
+├─ agent/                        # 独立开发的 LinGo Agent（不引用 src 项目代码）
+│  ├─ Lingo.Agent.csproj
+│  ├─ MainWindow.xaml / SettingsWindow.xaml / ActionChainWindow.xaml / ReplayWindow.xaml
+│  ├─ AgentEngine.cs / AgentDatabase.cs / AgentStores.cs / ActionChainMemory.cs
+│  ├─ LlmClient.cs / McpClient.cs / ContextBuilder.cs / Security.cs
+│  └─ README.md
 ├─ models/                       # 模型源文件（打包为独立模型 zip）
-├─ scripts/publish-cli.ps1       # 打包 CLI zip、MCP zip、模型 zip 与模型 SHA256 清单
+├─ scripts/publish-cli.ps1       # 打包 CLI/MCP/Agent zip、模型 zip 与模型 SHA256 清单
 ├─ tests/run-tests.ps1           # CLI 契约与能力测试
 ├─ tests/run-mcp-tests.ps1       # MCP HTTP/JSON-RPC 契约与认证测试
 ├─ publish.cmd                   # 一键发布入口
-└─ publish/                      # 发布输出（CLI/MCP/模型 zip、.sha256 与模型清单）
+└─ publish/                      # 发布输出（CLI/MCP/Agent/模型 zip、.sha256 与模型清单）
 ```
 
 ## 环境要求
@@ -322,10 +330,11 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\publish-cli.ps1
 
 - `publish\lingo-cli-<版本>.zip` 与 `.sha256`
 - `publish\lingo-mcp-<版本>.zip` 与 `.sha256`（独立 MCP 打包）
+- `publish\lingo-agent-<版本>.zip` 与 `.sha256`（独立 Agent 打包）
 - `publish\lingo-models-<版本>.zip` 与 `.sha256`
 - `publish\lingo-models-<版本>.sha256.json`（模型逐文件 SHA256 清单，用于自动更新比对）
 
-CLI zip 含 `lingo-cli.exe`、.NET 运行库、ONNX Runtime 原生库与 `SKILL.md`，不包含模型文件；MCP zip 含 `lingo-mcp.exe`、运行依赖、`SKILL.md`、图标，不包含模型文件；模型包根目录为 `Models\`。可使用 `-SkipCli`、`-SkipMcp`、`-SkipModels` 跳过对应产物。
+CLI zip 含 `lingo-cli.exe`、.NET 运行库、ONNX Runtime 原生库与 `SKILL.md`，不包含模型文件；MCP zip 含 `lingo-mcp.exe`、运行依赖、`SKILL.md`、图标，不包含模型文件；Agent zip 含 `lingo-agent.exe`、运行依赖与 `README.md`，源码位于独立目录 `agent\`；模型包根目录为 `Models\`。可使用 `-SkipCli`、`-SkipMcp`、`-SkipAgent`、`-SkipModels` 跳过对应产物。
 
 ## 推荐 LLM Agent 工作流
 
@@ -653,11 +662,32 @@ publish\
 ├─ lingo-cli-<版本>.zip.sha256
 ├─ lingo-mcp-<版本>.zip
 ├─ lingo-mcp-<版本>.zip.sha256
+├─ lingo-agent-<版本>.zip
+├─ lingo-agent-<版本>.zip.sha256
 ├─ lingo-models-<版本>.zip
 ├─ lingo-models-<版本>.zip.sha256
 └─ lingo-models-<版本>.sha256.json
 ```
 
 `lingo-mcp-<版本>.zip` 与 CLI zip 分开打包，包含 `lingo-mcp.exe`、运行依赖、`SKILL.md`、普通图标 `app.ico` / `app.png` 与更新提示图标 `app-update.ico` / `app-update.png`，不包含模型文件；部署时把模型包解压出的 `Models\` 放到 `lingo-mcp.exe` 同级目录即可。
+
+## LinGo Agent（独立桌面 Agent）
+
+`agent\` 目录是独立开发的 Windows 桌面 Agent 项目（`agent\Lingo.Agent.csproj`，WPF + WPF UI 界面，PerMonitorV2 DPI 自适应），不引用 `src\` 下的 CLI/MCP 项目代码，单独打包为 `lingo-agent-<版本>.zip`。
+
+- 多 LLM 模型配置（OpenAI Compatible，适配本地 9B 模型）与多 MCP 服务器管理
+- 多会话管理，每个会话独立选择 LLM 模型和 MCP 服务器
+- 文字与 Windows 系统语音输入（STT）
+- 通过 `lingo-mcp` 的 `lingo_run_chain` 完成界面采集、动作执行与动作后校验
+- 上下文压缩（token 级估算预算）、JSON/安全校验、语义化动作后校验、重试换策略、循环保护、人工接管
+- 统一 SQLite 数据库 `agent.db`：保存模型 / MCP / 通用配置、会话与消息、任务检查点以及可命名的已验证动作链长期记忆；设置界面支持数据库备份与 JSON 导出 / 导入。动作链记忆跨会话 / MCP 共享，可被模型通过 `decision="memory"` 直接调用 MCP 执行；会话中模型也可通过 `decision="remember"` 提出新建/修改建议并询问用户确认后写入；界面中支持搜索、查看、修改、删除和测试执行
+- 安全与可靠性：DPAPI 加密 API Key / Token、敏感动作确认、锁屏检测、MCP 连接池与自动重连、动作超时幂等保护、任务检查点恢复、截图保留期清理
+- 会话日志、步骤截图与历史回放
+
+从 GitHub Release 下载 `lingo-agent-<版本>.zip`，解压后运行 `lingo-agent.exe`（需要 .NET 10 Desktop Runtime）。首次启动会在 `%APPDATA%\LingoAgent\agent.db` 直接创建 SQLite 数据库，并尝试导入本机 `%APPDATA%\LingoControl\mcp.json` 的 MCP 配置；在设置中配置 LLM 与 MCP 后即可新建会话开始任务。
+
+界面预览见 `docs\agent-ui\main.png`、`settings.png`、`memory.png`。
+
+详细使用说明见 `agent\README.md`。
 
 更多 Agent 使用说明见 `src/SKILL.md`（也会置于 CLI/MCP zip 根目录）。

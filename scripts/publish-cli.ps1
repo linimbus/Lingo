@@ -1,10 +1,11 @@
-# Build and package the standalone OCR / element-detection CLI, MCP server and model pack.
+# Build and package the standalone OCR / element-detection CLI, MCP server, desktop Agent and model pack.
 # Default output:
 #   publish\lingo-cli-<version>.zip              (+ .sha256)
 #   publish\lingo-mcp-<version>.zip              (+ .sha256)
+#   publish\lingo-agent-<version>.zip            (+ .sha256)
 #   publish\lingo-models-<version>.zip           (+ .sha256)
 #   publish\lingo-models-<version>.sha256.json   (per-file SHA256 manifest for auto-update)
-# The CLI and MCP zips contain the .NET runtime dependencies but NEVER the large model file;
+# The CLI, MCP and Agent zips contain the .NET runtime dependencies but NEVER the large model file;
 # the model files are shipped in the separate models zip.
 #
 # Usage:
@@ -25,6 +26,7 @@ param(
     [switch]$DirectML,
     [switch]$SkipCli,
     [switch]$SkipMcp,
+    [switch]$SkipAgent,
     [switch]$SkipModels,
     [string]$OutputDir = ""
 )
@@ -34,6 +36,7 @@ $ProgressPreference = "SilentlyContinue"
 $root = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 $project = Join-Path $root "src\Lingo.csproj"
 $mcpProject = Join-Path $root "src\Mcp\Lingo.Mcp.csproj"
+$agentProject = Join-Path $root "agent\Lingo.Agent.csproj"
 $skillFile = Join-Path $root "src\SKILL.md"
 $modelSourceDir = Join-Path $root "models"
 $modelFiles = @("icon_detect_v3.onnx", "icon_detect_v3.json", "LICENSE-icon_detect_v3.txt", "README.md")
@@ -44,8 +47,8 @@ function Invoke-Native {
     if ($LASTEXITCODE -ne 0) { throw "$What failed (exit code $LASTEXITCODE)" }
 }
 
-if ($SkipCli -and $SkipMcp -and $SkipModels) {
-    throw "Nothing to publish: -SkipCli, -SkipMcp and -SkipModels were all specified."
+if ($SkipCli -and $SkipMcp -and $SkipAgent -and $SkipModels) {
+    throw "Nothing to publish: -SkipCli, -SkipMcp, -SkipAgent and -SkipModels were all specified."
 }
 
 if ([string]::IsNullOrWhiteSpace($Version)) {
@@ -72,24 +75,32 @@ if (-not $SkipModels) {
 
 $packageName = "lingo-cli-$Version"
 $mcpPackageName = "lingo-mcp-$Version"
+$agentPackageName = "lingo-agent-$Version"
 $modelPackageName = "lingo-models-$Version"
 $stageRoot = Join-Path $root "build\publish-stage-cli"
 $stageDir = Join-Path $stageRoot $packageName
 $mcpStageDir = Join-Path $stageRoot $mcpPackageName
+$agentStageDir = Join-Path $stageRoot $agentPackageName
 $modelStageDir = Join-Path $stageRoot $modelPackageName
 $zipPath = Join-Path $OutputDir "$packageName.zip"
 $hashPath = "$zipPath.sha256"
 $mcpZipPath = Join-Path $OutputDir "$mcpPackageName.zip"
 $mcpHashPath = "$mcpZipPath.sha256"
+$agentZipPath = Join-Path $OutputDir "$agentPackageName.zip"
+$agentHashPath = "$agentZipPath.sha256"
 $modelZipPath = Join-Path $OutputDir "$modelPackageName.zip"
 $modelHashPath = "$modelZipPath.sha256"
 $modelManifestPath = Join-Path $OutputDir "$modelPackageName.sha256.json"
 
 Write-Host "=============================================================="
-Write-Host " LINGO CLI & MCP - publish $Version ($Config, $Runtime)"
+Write-Host " LINGO CLI, MCP & AGENT - publish $Version ($Config, $Runtime)"
 Write-Host "=============================================================="
 
-if (Test-Path $stageRoot) { Remove-Item -Recurse -Force $stageRoot }
+# Remove only the staging folders that will be rebuilt, so another running component
+# (for example lingo-mcp.exe launched from its staging folder) does not block an unrelated build.
+foreach ($stage in @($stageDir, $mcpStageDir, $agentStageDir, $modelStageDir)) {
+    if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
+}
 New-Item -ItemType Directory -Path $OutputDir -Force | Out-Null
 
 $zipHash = $null
@@ -264,6 +275,72 @@ if (-not $SkipMcp) {
     $mcpZipInfo = Get-Item $mcpZipPath
 }
 
+$agentZipHash = $null
+$agentZipInfo = $null
+$agentEntryCount = 0
+if (-not $SkipAgent) {
+    if (-not (Test-Path $agentProject)) { throw "Agent project is missing: $agentProject" }
+    New-Item -ItemType Directory -Path $agentStageDir -Force | Out-Null
+
+    Write-Host "[agent] publishing lingo-agent $Version..."
+    $agentPublishArgs = @(
+        "publish", $agentProject,
+        "-c", $Config,
+        "-r", $Runtime,
+        "--nologo",
+        "-o", $agentStageDir,
+        "-p:Version=$Version",
+        "-p:AssemblyVersion=$numericVersion",
+        "-p:FileVersion=$numericVersion",
+        "-p:InformationalVersion=$Version",
+        "-p:DebugType=embedded",
+        "-p:DebugSymbols=false"
+    )
+    if ($SelfContained) {
+        $agentPublishArgs += "--self-contained"; $agentPublishArgs += "true"
+    } else {
+        $agentPublishArgs += "--self-contained"; $agentPublishArgs += "false"
+    }
+    Invoke-Native -Exe "dotnet" -Arguments $agentPublishArgs -What "dotnet publish Agent"
+
+    Get-ChildItem -Path $agentStageDir -File -ErrorAction SilentlyContinue |
+        Where-Object { $_.Extension -ieq ".pdb" -or $_.Extension -ieq ".lib" } |
+        ForEach-Object { Remove-Item -Force $_.FullName }
+    if (Test-Path (Join-Path $agentStageDir "Models")) {
+        Remove-Item -Recurse -Force (Join-Path $agentStageDir "Models")
+    }
+
+    $agentRequired = @("lingo-agent.exe", "lingo-agent.dll", "README.md")
+    foreach ($name in $agentRequired) {
+        $p = Join-Path $agentStageDir $name
+        if (-not (Test-Path $p)) { throw "Agent publish is missing $name ($p)" }
+    }
+
+    if (Test-Path $agentZipPath) { Remove-Item -Force $agentZipPath }
+    Write-Host "[zip] creating $agentZipPath ..."
+    Compress-Archive -Path $agentStageDir -DestinationPath $agentZipPath -CompressionLevel Optimal -Force
+    if (-not (Test-Path $agentZipPath)) { throw "Agent zip was not created: $agentZipPath" }
+
+    $agentZipHash = (Get-FileHash -Algorithm SHA256 -Path $agentZipPath).Hash
+    [System.IO.File]::WriteAllText(
+        $agentHashPath,
+        ("{0}  {1}`n" -f $agentZipHash.ToLowerInvariant(), (Split-Path $agentZipPath -Leaf)),
+        [System.Text.Encoding]::ASCII)
+
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $agentArchive = [System.IO.Compression.ZipFile]::OpenRead($agentZipPath)
+    try {
+        $agentEntryCount = $agentArchive.Entries.Count
+        $exeEntry = $agentArchive.Entries | Where-Object { $_.FullName -match '(^|[\\/])lingo-agent\.exe$' }
+        if (-not $exeEntry) { throw "Agent zip is missing lingo-agent.exe" }
+        $modelEntry = $agentArchive.Entries | Where-Object { $_.FullName -match 'icon_detect_v3\.onnx$' }
+        if ($modelEntry) { throw "Agent zip must not contain model files: $($modelEntry.FullName)" }
+    } finally {
+        $agentArchive.Dispose()
+    }
+    $agentZipInfo = Get-Item $agentZipPath
+}
+
 $modelZipHash = $null
 $modelZipInfo = $null
 $modelEntryCount = 0
@@ -338,6 +415,14 @@ if (-not $SkipMcp) {
 } else {
     Write-Host "  MCP zip        : skipped (-SkipMcp)"
 }
+if (-not $SkipAgent) {
+    Write-Host ("  Agent zip      : {0}" -f $agentZipInfo.FullName)
+    Write-Host ("  Agent zip size : {0:N0} bytes, {1} entries" -f $agentZipInfo.Length, $agentEntryCount)
+    Write-Host ("  Agent SHA256   : {0}" -f $agentZipHash.ToLowerInvariant())
+    Write-Host ("  Agent checksum : {0}" -f $agentHashPath)
+} else {
+    Write-Host "  Agent zip      : skipped (-SkipAgent)"
+}
 if (-not $SkipModels) {
     Write-Host ("  Model zip      : {0}" -f $modelZipInfo.FullName)
     Write-Host ("  Model zip size : {0:N0} bytes, {1} entries" -f $modelZipInfo.Length, $modelEntryCount)
@@ -352,4 +437,7 @@ if (-not $SkipCli) {
 }
 if (-not $SkipMcp) {
     Write-Host ("  MCP staging    : {0}" -f $mcpStageDir)
+}
+if (-not $SkipAgent) {
+    Write-Host ("  Agent staging  : {0}" -f $agentStageDir)
 }

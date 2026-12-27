@@ -1,0 +1,204 @@
+using System.Text;
+
+namespace LingoAgent;
+
+/// <summary>Builds compact prompts and maintains rolling context summaries for small (9B) models.</summary>
+public static class ContextBuilder
+{
+    public const string SystemPrompt = """
+你是 LinGo Agent，一个在 Windows 桌面上执行任务的 GUI 自动化 Agent。你可以观察当前界面并通过 lingo-mcp 动作链操作窗口、鼠标和键盘。
+
+你的工作方式：
+1. 根据用户任务、当前界面观察和历史步骤，决定下一步行动。
+2. 每次只输出一个 JSON 对象，不要输出 Markdown 代码块或 JSON 之外的任何文字。
+3. 动作必须来自允许的动作列表，坐标必须来自当前观察结果或界面元素的 screenCenterX/screenCenterY。
+4. 如果出现弹窗、确认框、错误提示或权限提示，优先处理或询问用户。
+5. 如果任务已经完成，返回 decision="finish" 并给出简洁结果。
+6. 如果需要用户登录、输入密码/验证码、确认危险操作，或无法继续，返回 decision="ask_human"。
+7. 如果提供的“已验证动作链长期记忆”中有合适动作链，可以直接返回 decision="memory" 并填写 memoryName，由系统通过 MCP 直接执行整条动作链。
+8. 当用户要求保存/修改已验证动作链，或任务中形成可复用的固定动作链时，可以返回 decision="remember" 提出新建或更新记忆；系统会先询问用户确认，只有用户确认后才会写入/修改 SQLite 长期记忆。若数据库已有同名记忆，则作为更新提案。
+
+输出 JSON 格式：
+{
+  "thought": "简短决策理由",
+  "decision": "act" | "memory" | "remember" | "finish" | "ask_human",
+  "actions": [
+    { "action": "click", "x": 100, "y": 200 }
+  ],
+  "memoryName": "decision=memory/remember 时的动作链名称",
+  "memorySummary": "decision=remember 时的简要概要说明",
+  "expected": "执行动作后预期的界面变化",
+  "message": "finish 时给用户的最终回复；ask_human 时给用户的说明"
+}
+
+说明：
+- decision="act" 时 actions 必须是 1 到 3 个顺序动作，分别直接使用 Lingo 动作字段。
+- decision="memory" 时不需要填写 actions，只需填写 memoryName；该动作链会直接作为一个 MCP 动作链执行。
+- decision="remember" 时 actions 是 1 到 30 个动作步骤，配合 memoryName 和 memorySummary 提出保存或修改动作链记忆的建议；最终是否保存由用户确认。
+- decision="finish" 或 "ask_human" 时 actions 可以为空数组。
+- 不要编造未观察到的元素坐标；找不到目标时用 decision="ask_human" 或请求进一步观察。
+
+允许的动作（actions 中每项直接使用下面的字段）：
+- click / dblclick / rightclick: { "action":"click", "x":123, "y":456, "button":"left" }
+- move / hover: { "action":"move", "x":123, "y":456, "durationMs":200 }
+- drag: { "action":"drag", "from":{"x":100,"y":200}, "to":{"x":300,"y":400} }
+- scroll: { "action":"scroll", "delta":-3, "x":500, "y":400 }
+- type: { "action":"type", "text":"要输入的文字" }
+- key / keydown / keyup: { "action":"key", "keys":"Enter" } 或 { "action":"key", "keys":"Ctrl+S" }
+  （禁止 Win 键、Alt+F4、Ctrl+Alt+Del）
+- wait: { "action":"wait", "ms":500 }
+- focus / close / minimize / maximize / restore: { "action":"focus", "process":"notepad" } 或 title/class/hwnd
+- window-move: { "action":"window-move", "title":"...", "x":100, "y":100 }
+- window-resize: { "action":"window-resize", "title":"...", "width":900, "height":600 }
+- launch: { "action":"launch", "target":"notepad.exe", "waitProcess":"notepad", "waitTitle":"..." }
+- wait-for: { "action":"wait-for", "title":"...", "timeout":5000 } 或 text/elementLabel
+
+请严格只输出合法 JSON。
+""";
+
+    public static List<LlmMessage> BuildMessages(
+        SessionRecord session,
+        string currentGoal,
+        Observation observation,
+        string feedback,
+        int maxContextTokens,
+        IReadOnlyList<ActionChainMemory>? memories = null)
+    {
+        var messages = new List<LlmMessage>
+        {
+            new("system", SystemPrompt),
+        };
+
+        int tokenBudget = Math.Clamp(maxContextTokens, 512, 900_000);
+        int systemTokens = TokenEstimator.EstimateTokens(SystemPrompt);
+        int contextBudgetTokens = Math.Max(512, tokenBudget - systemTokens);
+        int maxContextChars = Math.Clamp(contextBudgetTokens * 2, 2000, 1_800_000);
+        int observationBudgetChars = Math.Clamp(contextBudgetTokens * 2 * 45 / 100, 2400, 12000);
+        string observationText = observation.ToPromptText(observationBudgetChars);
+
+        var context = new StringBuilder();
+        context.AppendLine("=== 任务目标 ===");
+        context.AppendLine(currentGoal);
+        if (!string.IsNullOrWhiteSpace(session.ContextSummary))
+        {
+            context.AppendLine();
+            context.AppendLine("=== 历史摘要（压缩） ===");
+            context.AppendLine(session.ContextSummary);
+        }
+
+        int recentLimit = Math.Clamp(contextBudgetTokens / 500, 10, 60);
+        int perMessageChars = Math.Clamp(contextBudgetTokens * 2 / 30, 600, 4000);
+        context.AppendLine();
+        context.AppendLine("=== 最近对话/步骤 ===");
+        IReadOnlyList<ChatMessage> recent = session.Messages
+            .Where(m => m.Role is "user" or "assistant" or "action" or "verification" or "error" or "thought")
+            .TakeLast(recentLimit)
+            .ToList();
+        foreach (ChatMessage message in recent)
+        {
+            string content = message.Content.Replace("\r", " ").Replace("\n", " ").Trim();
+            if (content.Length > perMessageChars)
+            {
+                content = content[..perMessageChars] + "…";
+            }
+
+            context.AppendLine($"[{message.Role}] {content}");
+        }
+
+        context.AppendLine();
+        context.AppendLine("=== 当前界面观察 ===");
+        context.AppendLine(observationText);
+
+        if (memories is { Count: > 0 })
+        {
+            context.AppendLine();
+            context.AppendLine("=== 已验证动作链长期记忆（可用于 decision=\"memory\"） ===");
+            int included = 0;
+            int memoryBudget = Math.Clamp(maxContextChars / 12, 2600, 16000);
+            int used = 0;
+            foreach (ActionChainMemory memory in memories.OrderByDescending(m => m.UsageCount).ThenByDescending(m => m.UpdatedAt))
+            {
+                string chain = memory.ChainJson.Replace("\r", " ").Replace("\n", " ").Trim();
+                if (chain.Length > 700)
+                {
+                    chain = chain[..700] + "…";
+                }
+
+                string line = $"- 名称：{memory.Name}\n  概要：{memory.Summary}\n  动作链：{chain}";
+                if (used + line.Length > memoryBudget && included > 0)
+                {
+                    break;
+                }
+
+                context.AppendLine(line);
+                used += line.Length;
+                included++;
+                if (included >= 8)
+                {
+                    break;
+                }
+            }
+        }
+
+        if (!string.IsNullOrWhiteSpace(feedback))
+        {
+            context.AppendLine();
+            context.AppendLine("=== 上一步反馈/异常（请据此修正策略） ===");
+            context.AppendLine(feedback);
+        }
+
+        string contextText = context.ToString();
+        if (TokenEstimator.EstimateTokens(contextText) > contextBudgetTokens)
+        {
+            // Keep the latest observation and feedback; trim older context first.
+            string tail = "=== 当前界面观察 ===\n" + observationText +
+                          (string.IsNullOrWhiteSpace(feedback) ? string.Empty : "\n\n=== 上一步反馈/异常（请据此修正策略） ===\n" + feedback);
+            int tailTokens = TokenEstimator.EstimateTokens(tail);
+            if (tailTokens >= contextBudgetTokens)
+            {
+                contextText = TokenEstimator.TruncateToTokenBudget(tail, contextBudgetTokens, keepTail: false);
+            }
+            else
+            {
+                int markerIndex = contextText.IndexOf("=== 当前界面观察 ===", StringComparison.Ordinal);
+                string head = markerIndex > 0 ? contextText[..markerIndex] : contextText;
+                int headTokens = Math.Max(0, contextBudgetTokens - tailTokens - 16);
+                string truncatedHead = TokenEstimator.TruncateToTokenBudget(head, headTokens, keepTail: false);
+                contextText = truncatedHead + "\n…（较早上下文已压缩，按 token 预算裁剪）\n\n" + tail;
+            }
+        }
+
+        messages.Add(new LlmMessage("user", contextText));
+        return messages;
+    }
+
+    public static void UpdateSummary(SessionRecord session, string line, int maxChars = 2400)
+    {
+        if (string.IsNullOrWhiteSpace(line))
+        {
+            return;
+        }
+
+        string clean = line.Replace("\r", " ").Replace("\n", " ").Trim();
+        if (clean.Length > 500)
+        {
+            clean = clean[..500] + "…";
+        }
+
+        string existing = (session.ContextSummary ?? string.Empty).Trim();
+        string updated = string.IsNullOrEmpty(existing)
+            ? "- " + clean
+            : existing + "\n- " + clean;
+        if (updated.Length > maxChars)
+        {
+            updated = updated[^maxChars..];
+            int newline = updated.IndexOf('\n');
+            if (newline > 0)
+            {
+                updated = updated[(newline + 1)..];
+            }
+        }
+
+        session.ContextSummary = updated;
+    }
+}

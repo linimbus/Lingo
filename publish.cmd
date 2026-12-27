@@ -1,6 +1,6 @@
 @echo off
 setlocal EnableExtensions
-rem One-click build and publish: produces the CLI, MCP and model zips under publish\
+rem One-click build and publish: produces the CLI, MCP, Agent and model zips under publish\
 rem Usage: publish.cmd [scripts\publish-cli.ps1 options...]
 rem   --no-pause   do not wait for a key press at the end
 rem   --pause      always wait for a key press at the end

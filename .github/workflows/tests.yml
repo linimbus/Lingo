@@ -17,9 +17,13 @@ jobs:
         run: |
           dotnet build src\Lingo.csproj -c Debug --nologo
           dotnet build src\Mcp\Lingo.Mcp.csproj -c Debug --nologo
+          dotnet build agent\Lingo.Agent.csproj -c Debug --nologo
+          dotnet build tests\AgentTests\AgentTests.csproj -c Debug --nologo
       - name: Run CLI tests
         shell: powershell
         run: powershell -NoProfile -ExecutionPolicy Bypass -File tests\run-tests.ps1 -SkipScreenshot
       - name: Run MCP tests
         shell: powershell
         run: powershell -NoProfile -ExecutionPolicy Bypass -File tests\run-mcp-tests.ps1
+      - name: Run Agent tests
+        run: dotnet run --project tests\AgentTests\AgentTests.csproj -c Debug --no-build --nologo
