@@ -165,6 +165,22 @@ svg {
   height: 19px;
 }
 
+.brand-name {
+  display: inline-flex;
+  align-items: baseline;
+  white-space: nowrap;
+}
+
+.brand-lin,
+.logo-lin {
+  color: #f5f8ff;
+}
+
+.brand-go,
+.logo-go {
+  color: #7ce8ff;
+}
+
 .nav-links {
   display: flex;
   align-items: center;
@@ -256,14 +272,20 @@ svg {
 
 .hero h1 {
   margin: 0 0 18px;
+  padding-bottom: 0.06em;
+  color: #f5f8ff;
   font-size: clamp(3rem, 7vw, 5rem);
   font-weight: 800;
-  line-height: 1;
+  line-height: 1.08;
   letter-spacing: -0.045em;
-  color: transparent;
-  background: linear-gradient(135deg, #fff 15%, #cfd8ff 55%, #7ce8ff 100%);
-  -webkit-background-clip: text;
-  background-clip: text;
+}
+
+.hero h1 .logo-lin {
+  color: #f5f8ff;
+}
+
+.hero h1 .logo-go {
+  color: #7ce8ff;
 }
 
 .hero-sub {

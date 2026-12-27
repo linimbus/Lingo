@@ -3,11 +3,11 @@
 
   const translations = {
     zh: {
-      "meta.title": "Lingo · 本地视觉 GUI 自动化 CLI 与 MCP 服务",
-      "meta.description": "Lingo：面向 AI Agent 的 Windows 本地视觉 GUI 自动化工具，同时提供 CLI 与 MCP 两种交互方式，以统一 JSON 动作链连接屏幕感知与桌面操作。",
+      "meta.title": "LinGo · 本地视觉 GUI 自动化 CLI 与 MCP 服务",
+      "meta.description": "LinGo：面向 AI Agent 的 Windows 本地视觉 GUI 自动化工具，同时提供 CLI 与 MCP 两种交互方式，以统一 JSON 动作链连接屏幕感知与桌面操作。",
       "a11y.skip": "跳到主要内容",
       "a11y.nav": "主导航",
-      "a11y.home": "Lingo 首页",
+      "a11y.home": "LinGo 首页",
       "a11y.lang": "语言切换",
       "nav.strengths": "项目特点",
       "nav.workflow": "工作方式",
@@ -70,7 +70,7 @@
       "chain.input": "统一 JSON 入口",
       "chain.inputSub": "actions.json、stdin 或 MCP",
       "chain.engine": "本地执行",
-      "chain.engineSub": "Lingo",
+      "chain.engineSub": "LinGo",
       "chain.output": "结构化结果",
       "chain.outputSub": "JSON 输出",
       "mcp.kicker": "MCP 服务",
@@ -111,11 +111,11 @@
       "footer.tagline": "本地视觉 GUI 自动化，为 AI Agent 而生。"
     },
     en: {
-      "meta.title": "Lingo · Local visual GUI automation CLI & MCP server",
-      "meta.description": "Lingo: a local visual GUI automation tool for AI agents on Windows with both CLI and MCP interaction modes, connecting screen perception and desktop control through one JSON action chain.",
+      "meta.title": "LinGo · Local visual GUI automation CLI & MCP server",
+      "meta.description": "LinGo: a local visual GUI automation tool for AI agents on Windows with both CLI and MCP interaction modes, connecting screen perception and desktop control through one JSON action chain.",
       "a11y.skip": "Skip to main content",
       "a11y.nav": "Main navigation",
-      "a11y.home": "Lingo home",
+      "a11y.home": "LinGo home",
       "a11y.lang": "Language switcher",
       "nav.strengths": "Highlights",
       "nav.workflow": "How it works",
@@ -178,7 +178,7 @@
       "chain.input": "One JSON input",
       "chain.inputSub": "actions.json, stdin, or MCP",
       "chain.engine": "Local runtime",
-      "chain.engineSub": "Lingo",
+      "chain.engineSub": "LinGo",
       "chain.output": "Structured result",
       "chain.outputSub": "JSON output",
       "mcp.kicker": "MCP Server",
