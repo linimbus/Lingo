@@ -12,7 +12,7 @@ using LingoControl.Core;
 
 namespace LingoCli;
 
-internal static partial class Program
+public static partial class Program
 {
     private sealed class CliUsageException : Exception
     {

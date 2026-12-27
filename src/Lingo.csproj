@@ -9,7 +9,7 @@
     <LangVersion>latest</LangVersion>
     <AssemblyName>lingo-cli</AssemblyName>
     <RootNamespace>LingoCli</RootNamespace>
-    <Version>1.2.2</Version>
+    <Version>1.3.0</Version>
     <Product>Lingo CLI</Product>
     <AssemblyTitle>Lingo CLI</AssemblyTitle>
     <Company>LingoControl</Company>
@@ -25,6 +25,12 @@
          Build/publish with -p:UseDirectML=false for a CPU-only native runtime package. -->
     <PackageReference Include="Microsoft.ML.OnnxRuntime" Version="1.24.4" Condition="'$(UseDirectML)' == 'false'" />
     <PackageReference Include="Microsoft.ML.OnnxRuntime.DirectML" Version="1.24.4" Condition="'$(UseDirectML)' != 'false'" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Compile Remove="Mcp\**\*.cs" />
+    <None Remove="Mcp\**\*" />
+    <EmbeddedResource Remove="Mcp\**\*" />
   </ItemGroup>
 
   <ItemGroup>

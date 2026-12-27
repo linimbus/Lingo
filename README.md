@@ -12,6 +12,8 @@
 
 它完全在本地运行，不依赖网络或云端视觉 API；结果以 UTF-8 JSON 输出到标准输出或通过根字段 `output` 写入文件。
 
+> 另提供与 CLI 独立打包的常驻 MCP 服务 `lingo-mcp.exe`：带设置界面、Basic Token 认证、开机自启、数据目录/缓存和 GitHub Release 自动更新，输入输出与 CLI 完全兼容。详见下文[「MCP 服务（lingo-mcp）」](#mcp-服务lingo-mcp)章节。
+
 ## 统一输入方式
 
 ```powershell
@@ -182,17 +184,27 @@ Lingo/
 ├─ src/
 │  ├─ Program.cs                 # 统一 JSON 入口、输入读取与基础工具
 │  ├─ Program.Gui.cs             # 动作链执行器、识别与 GUI 动作实现
+│  ├─ Program.Api.cs             # 对 MCP 暴露的统一 JSON 动作链 API
 │  ├─ Program.Help.cs            # 帮助文本
 │  ├─ App/                       # 设置、路径与日志
 │  ├─ Core/                      # OCR、元素检测、截屏、模型与数据结构
-│  ├─ SKILL.md                   # Agent 技能说明（随 CLI zip 发布）
+│  ├─ Mcp/                       # 独立 MCP 服务项目、设置界面、托盘与自动更新
+│  │  ├─ Lingo.Mcp.csproj
+│  │  ├─ Program.cs              # --headless / --tray / 设置界面入口
+│  │  ├─ McpServerHost.cs        # Kestrel HTTP MCP JSON-RPC 服务与 Basic 认证
+│  │  ├─ McpUpdater.cs           # GitHub Release 自动更新与 SHA256 模型校验
+│  │  ├─ SettingsForm.cs         # 简单设置界面
+│  │  └─ Assets/                 # 透明背景显示器 + 绿色升级箭头图标
+│  ├─ SKILL.md                   # Agent 技能说明（随 CLI/MCP zip 发布）
 │  └─ Lingo.csproj
-├─ docs/gui-chain.schema.json    # 统一动作链 JSON Schema
+├─ docs/gui-chain.schema.json    # 统一动作链 JSON Schema（CLI/MCP 共用）
+├─ docs/marketing/               # 小红书、知乎介绍文档与知乎封面
 ├─ models/                       # 模型源文件（打包为独立模型 zip）
-├─ scripts/publish-cli.ps1       # 同时打包 CLI zip 与模型 zip
+├─ scripts/publish-cli.ps1       # 打包 CLI zip、MCP zip、模型 zip 与模型 SHA256 清单
 ├─ tests/run-tests.ps1           # CLI 契约与能力测试
+├─ tests/run-mcp-tests.ps1       # MCP HTTP/JSON-RPC 契约与认证测试
 ├─ publish.cmd                   # 一键发布入口
-└─ publish/                      # 发布输出（CLI zip、模型 zip 与 .sha256）
+└─ publish/                      # 发布输出（CLI/MCP/模型 zip、.sha256 与模型清单）
 ```
 
 ## 环境要求
@@ -224,22 +236,22 @@ Models/
 
 ## 部署步骤
 
-以下以发布包 `1.2.2`、部署目录 `D:\LingoCLI` 为例：
+以下以发布包 `1.3.0`、部署目录 `D:\LingoCLI` 为例：
 
 1. 从 GitHub Release 下载 `lingo-cli-<版本>.zip` 和 `lingo-models-<版本>.zip`。
 2. 解压 CLI zip。CLI zip 内包含一个顶层目录 `lingo-cli-<版本>\`，确保最终的 `lingo-cli.exe`、`SKILL.md` 等文件位于部署目录中：
 
 ```powershell
 New-Item -ItemType Directory -Force D:\LingoCLI | Out-Null
-Expand-Archive .\lingo-cli-1.2.2.zip -DestinationPath D:\LingoCLI -Force
-Move-Item D:\LingoCLI\lingo-cli-1.2.2\* D:\LingoCLI -Force
-Remove-Item D:\LingoCLI\lingo-cli-1.2.2 -Recurse -Force
+Expand-Archive .\lingo-cli-1.3.0.zip -DestinationPath D:\LingoCLI -Force
+Move-Item D:\LingoCLI\lingo-cli-1.3.0\* D:\LingoCLI -Force
+Remove-Item D:\LingoCLI\lingo-cli-1.3.0 -Recurse -Force
 ```
 
 3. 将模型包解压到 `SKILL.md`（以及 `lingo-cli.exe`）所在的目录。模型包内自带 `Models\` 顶层目录，解压后应得到 `Models\icon_detect_v3.onnx`：
 
 ```powershell
-Expand-Archive .\lingo-models-1.2.2.zip -DestinationPath D:\LingoCLI -Force
+Expand-Archive .\lingo-models-1.3.0.zip -DestinationPath D:\LingoCLI -Force
 ```
 
 4. 验证部署环境与模型状态：
@@ -306,7 +318,14 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tests\run-tests.ps1
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts\publish-cli.ps1
 ```
 
-默认生成 `publish\lingo-cli-<版本>.zip`、`.sha256`、`lingo-models-<版本>.zip`、`.sha256`。CLI zip 含 `lingo-cli.exe`、.NET 运行库、ONNX Runtime 原生库与 `SKILL.md`，不包含模型文件；模型包根目录为 `Models\`。
+默认生成：
+
+- `publish\lingo-cli-<版本>.zip` 与 `.sha256`
+- `publish\lingo-mcp-<版本>.zip` 与 `.sha256`（独立 MCP 打包）
+- `publish\lingo-models-<版本>.zip` 与 `.sha256`
+- `publish\lingo-models-<版本>.sha256.json`（模型逐文件 SHA256 清单，用于自动更新比对）
+
+CLI zip 含 `lingo-cli.exe`、.NET 运行库、ONNX Runtime 原生库与 `SKILL.md`，不包含模型文件；MCP zip 含 `lingo-mcp.exe`、运行依赖、`SKILL.md`、图标，不包含模型文件；模型包根目录为 `Models\`。可使用 `-SkipCli`、`-SkipMcp`、`-SkipModels` 跳过对应产物。
 
 ## 推荐 LLM Agent 工作流
 
@@ -325,4 +344,320 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\publish-cli.ps1
 - **图片格式**：支持 PNG/JPEG/BMP/GIF/TIFF；最大 200,000,000 像素；输出 UTF-8 JSON。
 - **模型许可**：`icon_detect_v3` 来自 Microsoft OmniParser v2，MIT License；许可文本随模型包提供。
 
-更多 Agent 使用说明见 `src/SKILL.md`（也会置于 CLI zip 根目录）。
+## MCP 服务（lingo-mcp）
+
+`lingo-mcp.exe` 是独立于 CLI 打包的 Windows 常驻 MCP 服务。它复用与 `lingo-cli` 相同的 JSON 动作链执行器和 `docs/gui-chain.schema.json`，因此**输入格式、输出 JSON 结构、字段含义、退出码语义与 CLI 完全一致**。
+
+MCP 版本提供：
+
+- 简单设置界面：绑定 IP、端口、Basic 认证用户名/Token、数据目录、OCR/元素识别缓存开关、开机自启、自动更新
+- 绑定地址可选 `127.0.0.1`（本地 IPv4）、`::1`（本地 IPv6）、`0.0.0.0` / `::`（所有网卡），以及自动枚举的系统当前 IPv4/IPv6 地址
+- Basic 认证：默认开启，用户名默认 `lingo`，Token 可一键随机生成/复制；同时兼容 `Authorization: Bearer <token>`
+- 托盘常驻运行，关闭设置窗口后服务继续在后台运行
+- OCR 与元素识别磁盘缓存默认开启，可配置数据目录
+- 从 GitHub Release 自动更新软件版本，并按逐文件 SHA256 比对模型文件，一致时跳过更新
+- 独立发布包 `lingo-mcp-<版本>.zip`，不包含模型文件
+
+### 运行方式
+
+```powershell
+# 打开设置界面（默认启动服务）
+lingo-mcp.exe
+
+# 开机自启使用：启动后最小化到托盘
+lingo-mcp.exe --tray
+
+# 无界面常驻模式（用于服务化、测试或脚本）
+lingo-mcp.exe --headless --config C:\path\to\mcp.json --data-dir D:\LingoData
+```
+
+- 默认配置文件：`%APPDATA%\LingoControl\mcp.json`；可用 `--config` 或环境变量 `LINGO_MCP_CONFIG` 覆盖。
+- `--headless` 不显示设置界面，直接按配置启动 HTTP 服务；日志写入数据目录 `logs\mcp-YYYYMMDD.log`。
+- 设置界面关闭按钮默认最小化到托盘；托盘菜单提供「打开设置」「启动服务/停止服务」「退出」。
+- 主程序图标为透明背景的灰白色电脑显示器，不显示绿色箭头；只有托盘图标在检测到可用更新时才会叠加右下角绿色向上箭头，平时与主程序图标保持一致。
+- 程序作为托盘常驻应用运行，不占用任务栏按钮；设置窗口通过托盘图标打开。
+
+### 设置项与配置文件
+
+`mcp.json` 字段（设置界面会自动维护；Token 为空时首次加载自动随机生成）：
+
+| 字段 | 默认值 | 说明 |
+| --- | --- | --- |
+| `bindAddress` | `"127.0.0.1"` | 绑定 IP，支持 IPv4/IPv6、`0.0.0.0`、`::`、`localhost` |
+| `port` | `8765` | 监听端口，1–65535 |
+| `authEnabled` | `true` | 是否启用 Basic/Token 认证 |
+| `authUsername` | `"lingo"` | Basic 认证用户名 |
+| `authToken` | 自动生成 | Basic 密码 / Bearer Token，可在界面随机生成或复制 |
+| `dataDirectory` | `""` | 数据目录；空表示 `%APPDATA%\LingoControl` |
+| `ocrCacheEnabled` | `true` | 是否开启 OCR 磁盘缓存 |
+| `elementCacheEnabled` | `true` | 是否开启元素识别磁盘缓存 |
+| `autoStart` | `false` | 是否写入当前用户开机自启 |
+| `autoUpdate` | `true` | 是否启动后台自动检查并安装更新 |
+| `startServerOnLaunch` | `true` | 打开程序时是否自动启动 MCP 服务 |
+| `minimizeToTray` | `true` | 关闭设置窗口时保留托盘运行 |
+
+数据目录中会维护：
+
+- `settings.json`：CLI/MCP 共用的识别与缓存设置；MCP 会将界面上的 OCR/元素缓存开关合并写入，默认两者均为 `true`
+- `element-cache\`：元素识别磁盘缓存；OCR 缓存在 `element-cache\ocr\`
+- `logs\`：服务与更新日志
+- `Models\`：可选模型目录（程序目录与数据目录的 `Models\icon_detect_v3.onnx` 都会被查找）
+
+### 认证与绑定安全
+
+启用认证后，除 `GET /health` 外的 MCP 请求都需要携带凭证：
+
+```text
+Authorization: Basic base64(<authUsername>:<authToken>)
+```
+
+例如用户名 `lingo`、Token `abc123` 时：
+
+```text
+Authorization: Basic bGluZ286YWJjMTIz
+```
+
+也支持：
+
+```text
+Authorization: Bearer <authToken>
+```
+
+认证失败返回 HTTP `401` 与 `WWW-Authenticate: Basic realm="lingo-mcp"`。默认只绑定 `127.0.0.1` 并开启认证；如果设置为 `0.0.0.0` 或 `::`，请确保 Token 足够随机并配合防火墙/可信网络使用。
+
+### HTTP 接口（MCP 接口文档）
+
+服务默认监听：
+
+```text
+POST http://127.0.0.1:8765/mcp
+GET  http://127.0.0.1:8765/health
+```
+
+- 传输方式：Streamable HTTP，JSON-RPC 2.0，请求与响应均为 `application/json`
+- 支持 MCP 方法：`initialize`、`notifications/initialized`、`ping`、`tools/list`、`tools/call`
+- 当前提供一个工具：`lingo_run_chain`
+- `lingo_run_chain` 的 `arguments` **就是 CLI 动作链 JSON 根对象本身**（不是包装对象），必须包含 `steps`，根字段与 `docs/gui-chain.schema.json` 完全一致
+- 工具返回内容：
+  - `content[0].text`：与 `lingo-cli` 标准输出完全一致的 JSON 字符串
+  - `structuredContent`：同一份结果解析后的 JSON 对象
+  - `isError`：动作链结果 `ok=false` 或 JSON 用法错误时为 `true`
+
+#### 1. 初始化
+
+请求：
+
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "method": "initialize",
+  "params": {
+    "protocolVersion": "2025-03-26",
+    "capabilities": {},
+    "clientInfo": { "name": "my-client", "version": "1.0.0" }
+  }
+}
+```
+
+响应：
+
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 1,
+  "result": {
+    "protocolVersion": "2025-03-26",
+    "capabilities": { "tools": { "listChanged": false } },
+    "serverInfo": { "name": "lingo-mcp", "version": "1.3.0" },
+    "instructions": "lingo-mcp runs Windows local visual GUI automation action chains. Call lingo_run_chain with the same JSON object accepted by lingo-cli (steps is required). ..."
+  }
+}
+```
+
+初始化后客户端可以发送通知（无 `id`，服务返回 HTTP `202` 且无响应体）：
+
+```json
+{ "jsonrpc": "2.0", "method": "notifications/initialized" }
+```
+
+#### 2. 工具列表
+
+请求：
+
+```json
+{ "jsonrpc": "2.0", "id": 2, "method": "tools/list" }
+```
+
+响应中的 `result.tools` 包含 `lingo_run_chain`，其 `inputSchema` 即 `docs/gui-chain.schema.json` 的内容。
+
+#### 3. 调用动作链
+
+请求（示例：查询环境信息）：
+
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 3,
+  "method": "tools/call",
+  "params": {
+    "name": "lingo_run_chain",
+    "arguments": {
+      "compact": true,
+      "steps": [
+        { "action": "info" }
+      ]
+    }
+  }
+}
+```
+
+响应（`content[0].text` 为与 CLI 相同的 JSON 字符串）：
+
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 3,
+  "result": {
+    "content": [
+      {
+        "type": "text",
+        "text": "{\"ok\":true,\"action\":\"chain\",\"steps\":[...]}"
+      }
+    ],
+    "structuredContent": {
+      "ok": true,
+      "action": "chain",
+      "steps": []
+    },
+    "isError": false
+  }
+}
+```
+
+再例如在动作链里先干跑校验视觉识别：
+
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 4,
+  "method": "tools/call",
+  "params": {
+    "name": "lingo_run_chain",
+    "arguments": {
+      "compact": true,
+      "steps": [
+        { "action": "analyze", "ocr": true, "elements": true, "dryRun": true }
+      ]
+    }
+  }
+}
+```
+
+调用错误约定：
+
+- JSON 解析失败：JSON-RPC `-32700`
+- 请求结构或参数错误 / 未知工具：`-32600` / `-32602`
+- 未知方法：`-32601`
+- 动作链执行失败或 JSON 用法错误：仍返回工具结果，`isError: true`，`content[0].text` 为与 CLI 相同语义的 JSON（用法错误含 `exitCode: 2` 与 `usageError: true`）
+
+PowerShell 直接调用示例：
+
+```powershell
+$token = "你的 Token"
+$headers = @{
+  Authorization = "Basic " + [Convert]::ToBase64String(
+    [Text.Encoding]::UTF8.GetBytes("lingo:$token"))
+}
+$body = @{
+  jsonrpc = "2.0"
+  id = 1
+  method = "tools/call"
+  params = @{
+    name = "lingo_run_chain"
+    arguments = @{
+      compact = $true
+      steps = @(@{ action = "info" })
+    }
+  }
+} | ConvertTo-Json -Depth 20
+
+Invoke-RestMethod -Method Post -Uri "http://127.0.0.1:8765/mcp" `
+  -Headers $headers -ContentType "application/json" -Body $body
+```
+
+常见支持 Streamable HTTP 的 MCP 客户端配置示例（字段名以客户端实际规范为准）：
+
+```json
+{
+  "mcpServers": {
+    "lingo": {
+      "type": "http",
+      "url": "http://127.0.0.1:8765/mcp",
+      "headers": {
+        "Authorization": "Basic <base64(lingo:token)>"
+      }
+    }
+  }
+}
+```
+
+### 开机自启
+
+设置界面勾选「开机自启」并保存后，会写入当前用户注册表：
+
+```text
+HKCU\Software\Microsoft\Windows\CurrentVersion\Run
+LingoMcp = "<程序目录>\lingo-mcp.exe" --tray
+```
+
+登录 Windows 后程序会以 `--tray` 方式启动并自动运行 MCP 服务；不需要管理员权限。
+
+### 自动更新
+
+设置界面勾选「自动检查并安装更新」时，程序启动约 8 秒后检查一次 GitHub Release，之后每 6 小时检查一次；也可以点击「检查更新」立即检查并确认应用更新。
+
+更新规则：
+
+- 数据来源：`https://api.github.com/repos/linimbus/Lingo/releases/latest`
+- **软件版本**：用 Release 的 `tag_name` 与当前 `lingo-mcp` 程序集版本按版本号比较；只有 Release 版本更高才更新
+- **托盘更新标识**：检查到软件或模型更新时，托盘图标右下角显示绿色向上箭头；平时、检查无更新或模型更新完成后恢复普通显示器图标，主程序图标始终不带绿色箭头
+- **软件更新包**：匹配 `lingo-mcp-<版本>.zip`（优先精确匹配，否则匹配 `lingo-mcp-*.zip`），如存在 `.zip.sha256` 会先校验 SHA256；解压后由临时 PowerShell 脚本等待当前进程退出、覆盖安装目录并带原参数重启
+- **模型更新包**：匹配 `lingo-models-*.zip` 与 `lingo-models-*.sha256.json`（发布脚本生成，包含 `archiveSha256` 和 `Models/` 下每个文件的 SHA256）
+- **模型文件比较**：读取模型清单，对本地 `Models\` 下每个文件计算 SHA256；全部一致则不下载、不更新模型
+- 模型文件不一致时下载模型 zip，校验压缩包 SHA256 与解压后逐文件 SHA256，再更新到模型目录；如果同时有软件更新，会先把模型放入更新暂存目录一并替换再重启
+- 如果 Release 缺少模型 SHA256 清单且本地已有模型，会跳过模型更新以避免无意义的大文件下载；本地缺模型时仍会下载模型包
+- 自动更新不覆盖模型以外的用户文件；模型 zip 解压后缺失/哈希不符会中止更新
+
+相关环境变量（通常只需默认值）：
+
+- `LINGO_MCP_CONFIG`：覆盖 `mcp.json` 路径
+- `LINGO_MCP_UPDATE_API_BASE`：覆盖 GitHub API 基础地址（测试/镜像用）
+- `LINGO_MCP_UPDATE_REPOSITORY`：覆盖仓库 `owner/name`（默认 `linimbus/Lingo`）
+
+发布时 `scripts\publish-cli.ps1` 会生成 `lingo-mcp-<版本>.zip`、`.sha256`，以及模型包逐文件清单 `lingo-models-<版本>.sha256.json`。
+
+### MCP 打包
+
+`scripts\publish-cli.ps1` 默认同时构建 CLI、MCP 和模型包：
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\publish-cli.ps1
+```
+
+产物：
+
+```text
+publish\
+├─ lingo-cli-<版本>.zip
+├─ lingo-cli-<版本>.zip.sha256
+├─ lingo-mcp-<版本>.zip
+├─ lingo-mcp-<版本>.zip.sha256
+├─ lingo-models-<版本>.zip
+├─ lingo-models-<版本>.zip.sha256
+└─ lingo-models-<版本>.sha256.json
+```
+
+`lingo-mcp-<版本>.zip` 与 CLI zip 分开打包，包含 `lingo-mcp.exe`、运行依赖、`SKILL.md`、普通图标 `app.ico` / `app.png` 与更新提示图标 `app-update.ico` / `app-update.png`，不包含模型文件；部署时把模型包解压出的 `Models\` 放到 `lingo-mcp.exe` 同级目录即可。
+
+更多 Agent 使用说明见 `src/SKILL.md`（也会置于 CLI/MCP zip 根目录）。

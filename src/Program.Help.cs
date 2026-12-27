@@ -1,6 +1,6 @@
 namespace LingoCli;
 
-internal static partial class Program
+public static partial class Program
 {
     private static void PrintHelp()
     {

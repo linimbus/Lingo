@@ -14,7 +14,12 @@ jobs:
         with:
           dotnet-version: "10.0.x"
       - name: Build
-        run: dotnet build src\Lingo.csproj -c Debug --nologo
-      - name: Run tests
+        run: |
+          dotnet build src\Lingo.csproj -c Debug --nologo
+          dotnet build src\Mcp\Lingo.Mcp.csproj -c Debug --nologo
+      - name: Run CLI tests
         shell: powershell
         run: powershell -NoProfile -ExecutionPolicy Bypass -File tests\run-tests.ps1 -SkipScreenshot
+      - name: Run MCP tests
+        shell: powershell
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File tests\run-mcp-tests.ps1

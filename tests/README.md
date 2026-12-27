@@ -1,11 +1,14 @@
-# lingo-cli tests
+# lingo-cli / lingo-mcp tests
 
 Black-box CLI contract and capability tests live in `tests/run-tests.ps1`. The script invokes the real `lingo-cli.exe` with unified JSON action chains (file or stdin), validates exit codes, JSON shape, coordinates and action behavior.
+
+Black-box MCP server tests live in `tests/run-mcp-tests.ps1`. The script starts `lingo-mcp.exe --headless` with a temporary `mcp.json`, verifies automatic token generation, Basic/Bearer auth, MCP initialize/tools/list/tools/call JSON-RPC flows, default OCR/element cache settings and JSON error semantics.
 
 ## Run
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File tests\run-tests.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File tests\run-mcp-tests.ps1
 ```
 
 Options:
@@ -27,6 +30,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tests\run-tests.ps1 -SkipScr
 - Exit code `0`: all non-skipped tests passed.
 - Exit code `1`: at least one test failed.
 - If the CLI executable is not found, the script runs `dotnet build src\Lingo.csproj -c Debug` automatically.
+- The MCP test script similarly accepts `-Exe <path>` / `-KeepTemp` and builds `src\Mcp\Lingo.Mcp.csproj` if `lingo-mcp.exe` is missing.
 - If `models\icon_detect_v3.onnx` and `LINGO_ICON_MODEL` are both unavailable, element-related positive tests are reported as `SKIP` instead of failing.
 - If Windows has no OCR language installed, OCR-related positive tests are reported as `SKIP`.
 - Screenshot tests require an interactive Windows desktop session.
@@ -41,6 +45,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tests\run-tests.ps1 -SkipScr
 - Screenshot: region capture, `screen: "all"` metadata, `fullscreen`, screenshot OCR, screenshot elements-only, default combined screenshot output.
 - Screenshot fixture comparisons: each saved screenshot under `tests/fixtures/screenshots/` is analyzed twice (OCR only, then OCR + elements) and the CLI JSON result is compared with the expectation in `tests/fixtures/expected/` (required OCR text fragments, minimum line/word counts, image bounds, element count range, required element labels/types, detection processing metadata).
 - Environment: `info` action JSON fields.
+- MCP server: `/health`, random token persistence, unauthorized rejection, Bearer auth, `initialize`/notification, `tools/list` schema contract, `lingo_run_chain` CLI-compatible JSON input/output, default cache settings, dry-run visual chain and JSON-RPC error mapping.
 
 The script also generates small temporary OCR/UI fixtures at runtime for the basic capability tests.
 

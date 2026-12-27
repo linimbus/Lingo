@@ -1,9 +1,11 @@
-# Build and package the standalone OCR / element-detection CLI and its model pack.
+# Build and package the standalone OCR / element-detection CLI, MCP server and model pack.
 # Default output:
-#   publish\lingo-cli-<version>.zip      (+ .sha256)
-#   publish\lingo-models-<version>.zip   (+ .sha256)
-# The CLI zip contains the .NET CLI, native ONNX Runtime libraries and SKILL.md but NEVER
-# the large model file; the model files are shipped in the separate models zip.
+#   publish\lingo-cli-<version>.zip              (+ .sha256)
+#   publish\lingo-mcp-<version>.zip              (+ .sha256)
+#   publish\lingo-models-<version>.zip           (+ .sha256)
+#   publish\lingo-models-<version>.sha256.json   (per-file SHA256 manifest for auto-update)
+# The CLI and MCP zips contain the .NET runtime dependencies but NEVER the large model file;
+# the model files are shipped in the separate models zip.
 #
 # Usage:
 #   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\publish-cli.ps1
@@ -22,6 +24,7 @@ param(
     [switch]$CpuOnly,
     [switch]$DirectML,
     [switch]$SkipCli,
+    [switch]$SkipMcp,
     [switch]$SkipModels,
     [string]$OutputDir = ""
 )
@@ -30,6 +33,7 @@ $ErrorActionPreference = "Stop"
 $ProgressPreference = "SilentlyContinue"
 $root = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 $project = Join-Path $root "src\Lingo.csproj"
+$mcpProject = Join-Path $root "src\Mcp\Lingo.Mcp.csproj"
 $skillFile = Join-Path $root "src\SKILL.md"
 $modelSourceDir = Join-Path $root "models"
 $modelFiles = @("icon_detect_v3.onnx", "icon_detect_v3.json", "LICENSE-icon_detect_v3.txt", "README.md")
@@ -40,8 +44,8 @@ function Invoke-Native {
     if ($LASTEXITCODE -ne 0) { throw "$What failed (exit code $LASTEXITCODE)" }
 }
 
-if ($SkipCli -and $SkipModels) {
-    throw "Nothing to publish: both -SkipCli and -SkipModels were specified."
+if ($SkipCli -and $SkipMcp -and $SkipModels) {
+    throw "Nothing to publish: -SkipCli, -SkipMcp and -SkipModels were all specified."
 }
 
 if ([string]::IsNullOrWhiteSpace($Version)) {
@@ -67,17 +71,22 @@ if (-not $SkipModels) {
 }
 
 $packageName = "lingo-cli-$Version"
+$mcpPackageName = "lingo-mcp-$Version"
 $modelPackageName = "lingo-models-$Version"
 $stageRoot = Join-Path $root "build\publish-stage-cli"
 $stageDir = Join-Path $stageRoot $packageName
+$mcpStageDir = Join-Path $stageRoot $mcpPackageName
 $modelStageDir = Join-Path $stageRoot $modelPackageName
 $zipPath = Join-Path $OutputDir "$packageName.zip"
 $hashPath = "$zipPath.sha256"
+$mcpZipPath = Join-Path $OutputDir "$mcpPackageName.zip"
+$mcpHashPath = "$mcpZipPath.sha256"
 $modelZipPath = Join-Path $OutputDir "$modelPackageName.zip"
 $modelHashPath = "$modelZipPath.sha256"
+$modelManifestPath = Join-Path $OutputDir "$modelPackageName.sha256.json"
 
 Write-Host "=============================================================="
-Write-Host " LINGO CLI - publish $Version ($Config, $Runtime)"
+Write-Host " LINGO CLI & MCP - publish $Version ($Config, $Runtime)"
 Write-Host "=============================================================="
 
 if (Test-Path $stageRoot) { Remove-Item -Recurse -Force $stageRoot }
@@ -166,6 +175,95 @@ if (-not $SkipCli) {
     $zipInfo = Get-Item $zipPath
 }
 
+$mcpZipHash = $null
+$mcpZipInfo = $null
+$mcpEntryCount = 0
+if (-not $SkipMcp) {
+    if (-not (Test-Path $mcpProject)) { throw "MCP project is missing: $mcpProject" }
+    New-Item -ItemType Directory -Path $mcpStageDir -Force | Out-Null
+
+    Write-Host "[mcp] publishing lingo-mcp $Version..."
+    $mcpPublishArgs = @(
+        "publish", $mcpProject,
+        "-c", $Config,
+        "-r", $Runtime,
+        "--nologo",
+        "-o", $mcpStageDir,
+        "-p:Version=$Version",
+        "-p:AssemblyVersion=$numericVersion",
+        "-p:FileVersion=$numericVersion",
+        "-p:InformationalVersion=$Version",
+        "-p:DebugType=embedded",
+        "-p:DebugSymbols=false"
+    )
+    if ($SelfContained) {
+        $mcpPublishArgs += "--self-contained"; $mcpPublishArgs += "true"
+    } else {
+        $mcpPublishArgs += "--self-contained"; $mcpPublishArgs += "false"
+    }
+    if ($CpuOnly) {
+        $mcpPublishArgs += "-p:UseDirectML=false"
+    } else {
+        $mcpPublishArgs += "-p:UseDirectML=true"
+    }
+    Invoke-Native -Exe "dotnet" -Arguments $mcpPublishArgs -What "dotnet publish MCP"
+
+    # Model files stay in the model pack; MCP auto-update manages them separately.
+    $mcpRemoveDirs = @("Models")
+    foreach ($dir in $mcpRemoveDirs) {
+        $p = Join-Path $mcpStageDir $dir
+        if (Test-Path $p) { Remove-Item -Recurse -Force $p }
+    }
+    Get-ChildItem -Path $mcpStageDir -File -ErrorAction SilentlyContinue |
+        Where-Object { $_.Extension -ieq ".pdb" -or $_.Extension -ieq ".lib" -or $_.Name -ieq "DirectML.Debug.dll" } |
+        ForEach-Object { Remove-Item -Force $_.FullName }
+
+    # Keep the MCP zip self-contained with its own apphost; the CLI shim is not needed here.
+    foreach ($optional in @("lingo-cli.exe", "lingo-cli.runtimeconfig.json")) {
+        $p = Join-Path $mcpStageDir $optional
+        if (Test-Path $p) { Remove-Item -Force $p }
+    }
+    Copy-Item -Path $skillFile -Destination (Join-Path $mcpStageDir "SKILL.md") -Force
+
+    $mcpRequired = @(
+        "lingo-mcp.exe", "lingo-mcp.dll", "lingo-cli.dll", "SKILL.md",
+        "app.ico", "app.png", "app-update.ico", "app-update.png",
+        "Microsoft.ML.OnnxRuntime.dll", "onnxruntime.dll",
+        "Microsoft.Windows.SDK.NET.dll", "WinRT.Runtime.dll"
+    )
+    foreach ($name in $mcpRequired) {
+        $p = Join-Path $mcpStageDir $name
+        if (-not (Test-Path $p)) { throw "MCP publish is missing $name ($p)" }
+    }
+    if (Test-Path (Join-Path $mcpStageDir "Models")) {
+        throw "MCP publish unexpectedly contains a Models folder."
+    }
+
+    if (Test-Path $mcpZipPath) { Remove-Item -Force $mcpZipPath }
+    Write-Host "[zip] creating $mcpZipPath ..."
+    Compress-Archive -Path $mcpStageDir -DestinationPath $mcpZipPath -CompressionLevel Optimal -Force
+    if (-not (Test-Path $mcpZipPath)) { throw "MCP zip was not created: $mcpZipPath" }
+
+    $mcpZipHash = (Get-FileHash -Algorithm SHA256 -Path $mcpZipPath).Hash
+    [System.IO.File]::WriteAllText(
+        $mcpHashPath,
+        ("{0}  {1}`n" -f $mcpZipHash.ToLowerInvariant(), (Split-Path $mcpZipPath -Leaf)),
+        [System.Text.Encoding]::ASCII)
+
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $mcpArchive = [System.IO.Compression.ZipFile]::OpenRead($mcpZipPath)
+    try {
+        $mcpEntryCount = $mcpArchive.Entries.Count
+        $exeEntry = $mcpArchive.Entries | Where-Object { $_.FullName -match '(^|[\\/])lingo-mcp\.exe$' }
+        if (-not $exeEntry) { throw "MCP zip is missing lingo-mcp.exe" }
+        $modelEntry = $mcpArchive.Entries | Where-Object { $_.FullName -match 'icon_detect_v3\.onnx$' }
+        if ($modelEntry) { throw "MCP zip must not contain model files: $($modelEntry.FullName)" }
+    } finally {
+        $mcpArchive.Dispose()
+    }
+    $mcpZipInfo = Get-Item $mcpZipPath
+}
+
 $modelZipHash = $null
 $modelZipInfo = $null
 $modelEntryCount = 0
@@ -186,6 +284,26 @@ if (-not $SkipModels) {
         ("{0}  {1}`n" -f $modelZipHash.ToLowerInvariant(), (Split-Path $modelZipPath -Leaf)),
         [System.Text.Encoding]::ASCII)
 
+    $manifestLines = @(
+        "{",
+        ("  `"version`": `"{0}`"," -f $Version),
+        ("  `"archive`": `"{0}`"," -f (Split-Path $modelZipPath -Leaf)),
+        ("  `"archiveSha256`": `"{0}`"," -f $modelZipHash.ToLowerInvariant()),
+        "  `"files`": {"
+    )
+    $fileIndex = 0
+    foreach ($name in $modelFiles) {
+        $fileHash = (Get-FileHash -Algorithm SHA256 -Path (Join-Path $modelSourceDir $name)).Hash.ToLowerInvariant()
+        $comma = if ($fileIndex -lt ($modelFiles.Count - 1)) { "," } else { "" }
+        $manifestLines += ("    `"Models/{0}`": `"{1}`"{2}" -f $name, $fileHash, $comma)
+        $fileIndex++
+    }
+    $manifestLines += @("  }", "}")
+    [System.IO.File]::WriteAllText(
+        $modelManifestPath,
+        (($manifestLines -join "`n") + "`n"),
+        [System.Text.Encoding]::ASCII)
+
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     $modelArchive = [System.IO.Compression.ZipFile]::OpenRead($modelZipPath)
     try {
@@ -201,7 +319,7 @@ if (-not $SkipModels) {
 }
 
 Write-Host ""
-Write-Host "CLI publish completed."
+Write-Host "Publish completed."
 Write-Host ("  Version        : {0}" -f $Version)
 Write-Host ("  Runtime        : {0}, {1}" -f $(if ($SelfContained) { "self-contained" } else { "framework-dependent (.NET 10 Desktop + ASP.NET Core runtime)" }), $(if ($CpuOnly) { "CPU-only ONNX Runtime" } else { "DirectML + CPU fallback ONNX Runtime" }))
 if (-not $SkipCli) {
@@ -212,14 +330,26 @@ if (-not $SkipCli) {
 } else {
     Write-Host "  CLI zip        : skipped (-SkipCli)"
 }
+if (-not $SkipMcp) {
+    Write-Host ("  MCP zip        : {0}" -f $mcpZipInfo.FullName)
+    Write-Host ("  MCP zip size   : {0:N0} bytes, {1} entries" -f $mcpZipInfo.Length, $mcpEntryCount)
+    Write-Host ("  MCP SHA256     : {0}" -f $mcpZipHash.ToLowerInvariant())
+    Write-Host ("  MCP checksum   : {0}" -f $mcpHashPath)
+} else {
+    Write-Host "  MCP zip        : skipped (-SkipMcp)"
+}
 if (-not $SkipModels) {
     Write-Host ("  Model zip      : {0}" -f $modelZipInfo.FullName)
     Write-Host ("  Model zip size : {0:N0} bytes, {1} entries" -f $modelZipInfo.Length, $modelEntryCount)
     Write-Host ("  Model SHA256   : {0}" -f $modelZipHash.ToLowerInvariant())
     Write-Host ("  Model checksum : {0}" -f $modelHashPath)
+    Write-Host ("  Model manifest : {0}" -f $modelManifestPath)
 } else {
     Write-Host "  Model zip      : skipped (-SkipModels)"
 }
 if (-not $SkipCli) {
     Write-Host ("  Staging dir    : {0}" -f $stageDir)
+}
+if (-not $SkipMcp) {
+    Write-Host ("  MCP staging    : {0}" -f $mcpStageDir)
 }

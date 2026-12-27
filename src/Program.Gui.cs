@@ -7,7 +7,7 @@ using LingoControl.Core;
 
 namespace LingoCli;
 
-internal static partial class Program
+public static partial class Program
 {
     private sealed record DelayRange(int MinMs, int MaxMs)
     {
@@ -523,7 +523,38 @@ internal static partial class Program
         }
     }
 
+    private sealed record ChainExecution(JsonObject Result, bool Compact, string? OutputPath);
+
     private static async Task<int> RunChainAsync(string jsonText)
+    {
+        using var cts = new CancellationTokenSource();
+        ConsoleCancelEventHandler cancelHandler = (_, e) =>
+        {
+            e.Cancel = true;
+            try
+            {
+                cts.Cancel();
+            }
+            catch (ObjectDisposedException)
+            {
+                // chain already finished
+            }
+        };
+        Console.CancelKeyPress += cancelHandler;
+        try
+        {
+            ChainExecution execution = await ExecuteChainAsync(jsonText, cts.Token).ConfigureAwait(false);
+            WriteJsonNode(execution.Result, execution.Compact, execution.OutputPath);
+            bool ok = execution.Result["ok"]?.GetValue<bool>() == true;
+            return ok ? 0 : 1;
+        }
+        finally
+        {
+            Console.CancelKeyPress -= cancelHandler;
+        }
+    }
+
+    private static async Task<ChainExecution> ExecuteChainAsync(string jsonText, CancellationToken externalToken)
     {
         if (string.IsNullOrWhiteSpace(jsonText))
         {
@@ -599,16 +630,20 @@ internal static partial class Program
             bool blockDangerousKeys = rootArgs.GetBool("blockDangerousKeys");
             int? chainTimeoutMs = rootArgs.GetInt("timeoutMs", 1, 3600000);
 
-            using var cts = new CancellationTokenSource();
+            using var cts = CancellationTokenSource.CreateLinkedTokenSource(externalToken);
             bool cancellationRequested = false;
             bool timedOut = false;
-            ConsoleCancelEventHandler cancelHandler = (_, e) =>
+            using CancellationTokenRegistration externalRegistration = externalToken.Register(() =>
             {
-                e.Cancel = true;
-                cancellationRequested = true;
-                cts.Cancel();
-            };
-            Console.CancelKeyPress += cancelHandler;
+                try
+                {
+                    cts.Cancel();
+                }
+                catch (ObjectDisposedException)
+                {
+                    // chain already finished
+                }
+            });
             System.Threading.Timer? timeoutTimer = null;
             if (chainTimeoutMs.HasValue)
             {
@@ -651,6 +686,7 @@ internal static partial class Program
                     {
                         allOk = false;
                         chainError = timedOut ? "动作链执行超时" : "操作已取消";
+                        cancellationRequested |= !timedOut;
                         break;
                     }
 
@@ -787,13 +823,11 @@ internal static partial class Program
                 }
 
                 final["steps"] = stepResults;
-                WriteJsonNode(final, compact, outputPath);
-                return allOk && chainError is null ? 0 : 1;
+                return new ChainExecution(final, compact, outputPath);
             }
             finally
             {
                 timeoutTimer?.Dispose();
-                Console.CancelKeyPress -= cancelHandler;
             }
         }
     }

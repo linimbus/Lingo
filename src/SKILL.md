@@ -7,6 +7,8 @@ description: Standalone Windows CLI for local-image or live-screenshot OCR (Wind
 
 Windows 本地视觉感知与 GUI 自动化 CLI。所有能力统一通过**一个 JSON 动作链**执行：输入单个 JSON 文件，或通过标准输入传入 JSON。
 
+> 本说明同样适用于 MCP 服务 `lingo-mcp.exe`：MCP 工具 `lingo_run_chain` 的 `arguments` 就是下文的同一个 JSON 动作链根对象，返回内容与 CLI 标准输出一致。MCP 安装、认证与 HTTP 接口见 `README.md` 的「MCP 服务（lingo-mcp）」章节。
+
 ## 环境要求
 
 - Windows 10/11 x64
