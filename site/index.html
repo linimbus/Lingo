@@ -3,12 +3,12 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="lingo-cli：面向 AI Agent 的 Windows 本地视觉 GUI 自动化 CLI 与 MCP 服务，以统一 JSON 动作链连接屏幕感知与桌面操作。">
+  <meta name="description" content="Lingo：面向 AI Agent 的 Windows 本地视觉 GUI 自动化工具，同时提供 CLI 与 MCP 两种交互方式，以统一 JSON 动作链连接屏幕感知与桌面操作。">
   <meta name="theme-color" content="#070b14">
-  <meta property="og:title" content="lingo-cli · 本地视觉 GUI 自动化 CLI 与 MCP 服务">
-  <meta property="og:description" content="面向 AI Agent 的 Windows 本地视觉 GUI 自动化 CLI 与常驻 MCP 服务，本地完成从看见到执行的闭环。">
+  <meta property="og:title" content="Lingo · 本地视觉 GUI 自动化 CLI 与 MCP 服务">
+  <meta property="og:description" content="面向 AI Agent 的 Windows 本地视觉 GUI 自动化工具，提供 CLI 与常驻 MCP 两种交互方式，本地完成从看见到执行的闭环。">
   <meta property="og:type" content="website">
-  <title>lingo-cli · 本地视觉 GUI 自动化 CLI 与 MCP 服务</title>
+  <title>Lingo · 本地视觉 GUI 自动化 CLI 与 MCP 服务</title>
   <link rel="icon" href="./favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="./styles.css">
   <script src="./app.js" defer></script>
@@ -18,14 +18,14 @@
 
   <header class="site-header">
     <nav class="nav container" aria-label="主导航" data-i18n-aria-label="a11y.nav">
-      <a class="brand" href="#top" aria-label="lingo-cli 首页" data-i18n-aria-label="a11y.home">
+      <a class="brand" href="#top" aria-label="Lingo 首页" data-i18n-aria-label="a11y.home">
         <span class="brand-mark" aria-hidden="true">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <path d="M8.5 7 3.5 12l5 5"></path>
             <path d="M15.5 7l5 5-5 5"></path>
           </svg>
         </span>
-        <span>lingo-cli</span>
+        <span>Lingo</span>
       </a>
 
       <div class="nav-links">
@@ -51,7 +51,7 @@
             <span class="status-dot" aria-hidden="true"></span>
             <span data-i18n="hero.eyebrow">Windows · 本地优先 · 为 AI Agent 而生</span>
           </p>
-          <h1>lingo-cli</h1>
+          <h1>Lingo</h1>
           <p class="hero-sub" data-i18n="hero.sub">面向 AI Agent 的 Windows 本地视觉 GUI 自动化 CLI 与 MCP 服务。</p>
           <p class="hero-desc" data-i18n="hero.desc">既可命令行调用，也能作为常驻 MCP 服务接入 AI 客户端；把屏幕感知、界面理解与鼠标键盘操作收进同一条 JSON 动作链，在本地完成从看见到执行的闭环。</p>
 
@@ -71,7 +71,7 @@
             <li data-i18n="hero.badge1">完全本地运行</li>
             <li data-i18n="hero.badge2">无需云端 API</li>
             <li data-i18n="hero.badge3">统一 JSON 输入</li>
-            <li data-i18n="hero.badge4">内置 MCP 服务</li>
+            <li data-i18n="hero.badge4">CLI / MCP 双模式</li>
           </ul>
         </div>
 
@@ -111,6 +111,55 @@
           <h2 data-i18n="strengths.title">为真实桌面自动化而设计</h2>
           <p data-i18n="strengths.lead">以本地视觉和结构化动作链为核心，让 AI Agent 在 Windows 桌面上看得见、点得准、可验证。</p>
         </header>
+
+        <div class="modes-block">
+          <div class="modes-head">
+            <p class="modes-kicker" data-i18n="modes.kicker">两种交互方式</p>
+            <p class="modes-lead" data-i18n="modes.lead">同一套本地视觉与动作链，既可以从命令行调用，也可以作为 MCP 服务常驻接入 AI 客户端。</p>
+          </div>
+          <div class="mode-grid">
+            <article class="mode-card mode-card--cli">
+              <div class="mode-card-head">
+                <span class="mode-icon" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="m5 7 5 5-5 5M12 17h7"></path>
+                  </svg>
+                </span>
+                <div>
+                  <p class="mode-tag" data-i18n="modes.cli.tag">交互方式 01</p>
+                  <h3 data-i18n="modes.cli.title">CLI 命令行模式</h3>
+                </div>
+              </div>
+              <p class="mode-desc" data-i18n="modes.cli.desc">面向终端与脚本的轻量调用方式：传入单个 JSON 文件或从 stdin 读取动作链，执行后返回结构化 JSON。</p>
+              <ul class="mode-list">
+                <li data-i18n="modes.cli.point1">JSON 文件或 stdin 输入，一次调用串联多步动作</li>
+                <li data-i18n="modes.cli.point2">适合脚本、批量任务与自动化流水线</li>
+                <li data-i18n="modes.cli.point3">结果输出到标准输出，或通过 output 写入文件</li>
+              </ul>
+            </article>
+            <article class="mode-card mode-card--mcp">
+              <div class="mode-card-head">
+                <span class="mode-icon" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                    <rect x="3" y="4" width="18" height="6" rx="2"></rect>
+                    <rect x="3" y="14" width="18" height="6" rx="2"></rect>
+                    <path d="M7 7h.01M7 17h.01"></path>
+                  </svg>
+                </span>
+                <div>
+                  <p class="mode-tag" data-i18n="modes.mcp.tag">交互方式 02</p>
+                  <h3 data-i18n="modes.mcp.title">MCP 服务模式</h3>
+                </div>
+              </div>
+              <p class="mode-desc" data-i18n="modes.mcp.desc">面向 AI 客户端的常驻接入方式：通过 Streamable HTTP 暴露统一工具，复用同一套动作链与结果结构。</p>
+              <ul class="mode-list">
+                <li data-i18n="modes.mcp.point1">POST /mcp 提供 JSON-RPC 2.0 与 tools/call</li>
+                <li data-i18n="modes.mcp.point2">工具 lingo_run_chain 与 CLI 输入输出完全一致</li>
+                <li data-i18n="modes.mcp.point3">支持 Basic Token 认证、托盘运行、开机自启与自动更新</li>
+              </ul>
+            </article>
+          </div>
+        </div>
 
         <div class="feature-grid">
           <article class="feature-card">
@@ -175,8 +224,8 @@
                 <path d="m5 7 5 5-5 5M12 17h7"></path>
               </svg>
             </div>
-            <h3 data-i18n="feature.light.title">轻量接入</h3>
-            <p data-i18n="feature.light.desc">单个命令即可运行，支持文件或标准输入，结果输出到标准输出或文件，轻松嵌入脚本与桌面 Agent。</p>
+            <h3 data-i18n="feature.light.title">两种接入方式</h3>
+            <p data-i18n="feature.light.desc">既可以通过 CLI 单次调用，也可以作为常驻 MCP 服务接入 AI 客户端，两者共用同一套 JSON 动作链。</p>
           </article>
         </div>
       </div>
@@ -219,7 +268,7 @@
           <span class="chain-arrow" aria-hidden="true">→</span>
           <div class="chain-item">
             <span class="chain-title" data-i18n="chain.engine">本地执行</span>
-            <span class="chain-sub" data-i18n="chain.engineSub">lingo-cli</span>
+            <span class="chain-sub" data-i18n="chain.engineSub">Lingo</span>
           </div>
           <span class="chain-arrow" aria-hidden="true">→</span>
           <div class="chain-item">
@@ -237,7 +286,7 @@
             <header class="section-head mcp-head">
               <p class="section-kicker" data-i18n="mcp.kicker">MCP 服务</p>
               <h2 data-i18n="mcp.title">同一套能力，常驻接入 AI 客户端</h2>
-              <p data-i18n="mcp.lead">独立打包的 lingo-mcp 把本地视觉与 GUI 自动化能力封装成常驻 HTTP MCP 服务，输入输出与 CLI 完全一致。</p>
+              <p data-i18n="mcp.lead">独立打包的 MCP 服务把本地视觉与 GUI 自动化能力封装成常驻 HTTP 接口，输入输出与 CLI 模式完全一致。</p>
             </header>
 
             <div class="mcp-features">
@@ -383,7 +432,7 @@
                 </svg>
               </span>
               <span class="download-card-body">
-                <strong data-i18n="download.cli.title">lingo-cli 运行时</strong>
+                <strong data-i18n="download.cli.title">CLI 命令行版</strong>
                 <span data-i18n="download.cli.desc">命令行程序压缩包，解压即可使用</span>
               </span>
               <span class="download-card-arrow" aria-hidden="true">→</span>
@@ -398,7 +447,7 @@
                 </svg>
               </span>
               <span class="download-card-body">
-                <strong data-i18n="download.mcp.title">lingo-mcp 服务</strong>
+                <strong data-i18n="download.mcp.title">MCP 服务版</strong>
                 <span data-i18n="download.mcp.desc">常驻 MCP 服务，带设置界面与托盘运行</span>
               </span>
               <span class="download-card-arrow" aria-hidden="true">→</span>
@@ -447,7 +496,7 @@
               <path d="M15.5 7l5 5-5 5"></path>
             </svg>
           </span>
-          <span>lingo-cli</span>
+          <span>Lingo</span>
         </a>
         <p data-i18n="footer.tagline">本地视觉 GUI 自动化，为 AI Agent 而生。</p>
       </div>

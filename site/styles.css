@@ -490,6 +490,139 @@ svg {
   color: var(--text-muted);
 }
 
+/* Interaction modes */
+.modes-block {
+  margin-bottom: 28px;
+}
+
+.modes-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px 16px;
+  margin-bottom: 14px;
+}
+
+.modes-kicker {
+  margin: 0;
+  color: var(--accent-2);
+  font-size: 0.78rem;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+
+.modes-lead {
+  margin: 0;
+  color: var(--text-muted);
+  font-size: 0.9rem;
+}
+
+.mode-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+}
+
+.mode-card {
+  padding: 22px 24px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.05), rgba(255, 255, 255, 0.025));
+}
+
+.mode-card--cli {
+  border-color: rgba(124, 146, 255, 0.26);
+  background: linear-gradient(135deg, rgba(124, 92, 255, 0.1), rgba(255, 255, 255, 0.025));
+}
+
+.mode-card--mcp {
+  border-color: rgba(34, 211, 238, 0.24);
+  background: linear-gradient(135deg, rgba(34, 211, 238, 0.08), rgba(255, 255, 255, 0.025));
+}
+
+.mode-card-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+.mode-icon {
+  display: grid;
+  flex: 0 0 40px;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  border: 1px solid rgba(124, 92, 255, 0.28);
+  border-radius: 12px;
+  color: #dce4ff;
+  background: rgba(124, 92, 255, 0.14);
+}
+
+.mode-card--mcp .mode-icon {
+  border-color: rgba(34, 211, 238, 0.25);
+  color: #9ff0ff;
+  background: rgba(34, 211, 238, 0.1);
+}
+
+.mode-icon svg {
+  width: 20px;
+  height: 20px;
+}
+
+.mode-tag {
+  margin: 0 0 2px;
+  color: var(--text-faint);
+  font-size: 0.68rem;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+
+.mode-card h3 {
+  margin: 0;
+  color: #f3f6ff;
+  font-size: 1.12rem;
+  line-height: 1.3;
+}
+
+.mode-desc {
+  margin: 0 0 12px;
+  color: var(--text-muted);
+  font-size: 0.9rem;
+  line-height: 1.65;
+}
+
+.mode-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.mode-list li {
+  position: relative;
+  padding-left: 16px;
+  color: #c2cde8;
+  font-size: 0.84rem;
+  line-height: 1.55;
+}
+
+.mode-list li::before {
+  content: "";
+  position: absolute;
+  top: 0.62em;
+  left: 2px;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--accent-2);
+  opacity: 0.8;
+}
+
 /* Feature cards */
 .feature-grid {
   display: grid;
@@ -951,6 +1084,10 @@ svg {
   .workflow-grid {
     grid-template-columns: 1fr;
   }
+
+  .mode-grid {
+    grid-template-columns: 1fr;
+  }
 }
 
 @media (max-width: 760px) {
@@ -980,12 +1117,71 @@ svg {
 }
 
 @media (max-width: 640px) {
-  .feature-grid {
+  .container {
+    width: min(calc(100% - 32px), var(--container));
+  }
+
+  .section {
+    padding: 52px 0;
+  }
+
+  .hero {
+    padding: 48px 0 56px;
+  }
+
+  .hero-grid {
+    gap: 32px;
+  }
+
+  .eyebrow {
+    font-size: 0.72rem;
+  }
+
+  .hero-actions .btn {
+    flex: 1 1 100%;
+  }
+
+  .badge-list {
+    gap: 8px;
+  }
+
+  .badge-list li {
+    font-size: 0.76rem;
+  }
+
+  .feature-grid,
+  .mcp-features {
     grid-template-columns: 1fr;
   }
 
-  .mcp-features {
-    grid-template-columns: 1fr;
+  .feature-card,
+  .mode-card,
+  .workflow-step {
+    padding: 20px;
+  }
+
+  .mcp-shell,
+  .download-panel {
+    padding: 22px;
+    border-radius: 22px;
+  }
+
+  .mcp-terminal .code-block {
+    padding: 16px 14px;
+    font-size: 0.7rem;
+  }
+
+  .mcp-tags span {
+    font-size: 0.72rem;
+  }
+
+  .download-card {
+    gap: 12px;
+    padding: 13px 14px;
+  }
+
+  .download-card:hover {
+    transform: none;
   }
 
   .chain-banner {
@@ -998,8 +1194,40 @@ svg {
     transform: rotate(90deg);
   }
 
-  .hero-actions .btn {
-    flex: 1 1 auto;
+  .footer-inner {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+}
+
+@media (max-width: 480px) {
+  .brand {
+    font-size: 1rem;
+  }
+
+  .nav-links a {
+    padding: 5px 6px;
+    font-size: 0.8rem;
+  }
+
+  .section-head h2,
+  .download-copy h2 {
+    font-size: 1.65rem;
+  }
+
+  .hero-sub {
+    font-size: 1.08rem;
+  }
+
+  .code-block {
+    padding: 18px 16px;
+    font-size: 0.76rem;
+  }
+
+  .download-card-icon {
+    flex-basis: 34px;
+    width: 34px;
+    height: 34px;
   }
 }
 
