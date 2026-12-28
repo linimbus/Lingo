@@ -63,13 +63,13 @@ public sealed class ActionChainMemoryStore
     {
         InsertSeed(connection, "读取当前环境信息",
             "读取当前屏幕、前台窗口、模型与缓存状态等环境信息（只读）",
-            "{\n  \"compact\": true,\n  \"steps\": [\n    { \"action\": \"info\" }\n  ]\n}");
+            "{\n  \"compact\": true,\n  \"steps\": [\n    { \"action\": \"observe\", \"mode\": \"env\" }\n  ]\n}");
         InsertSeed(connection, "等待界面稳定",
             "等待 800 毫秒，适用于界面加载、动画或弹窗出现后的稳定等待",
             "{\n  \"compact\": true,\n  \"steps\": [\n    { \"action\": \"wait\", \"ms\": 800 }\n  ]\n}");
         InsertSeed(connection, "查看可见窗口列表",
             "列出当前可见窗口及其进程、标题和位置（只读）",
-            "{\n  \"compact\": true,\n  \"steps\": [\n    { \"action\": \"windows\", \"all\": true }\n  ]\n}");
+            "{\n  \"compact\": true,\n  \"steps\": [\n    { \"action\": \"observe\", \"mode\": \"windows\" }\n  ]\n}");
     }
 
     private static void InsertSeed(SqliteConnection connection, string name, string summary, string chainJson)

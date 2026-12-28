@@ -331,7 +331,7 @@ public static class OcrService
     private const long MaxPreparedTilePixels = 16_000_000;
     private const int TileOverlapSourcePixels = 240;
     private const int MaxCacheEntries = 64;
-    private const int OcrCacheFormatVersion = 1;
+    private const int OcrCacheFormatVersion = 3;
     private const int OcrDiskCachePruneInterval = 64;
 
     public const int DefaultOcrCacheMaxFiles = 1000;
@@ -819,6 +819,7 @@ public static class OcrService
         bool fallbackUsed = false;
         string preprocess = $"bicubic-{scaleLabel}-color";
         var collected = new List<RawWord>();
+        List<RawLine>? singleTileLines = null;
 
         foreach (int tileY in yStarts)
         {
@@ -829,25 +830,29 @@ public static class OcrService
                 int tileW = Math.Min(tileWidth, width - tileX);
                 byte[] tile = CropBgra(bgra, width, tileX, tileY, tileW, tileH);
                 byte[] prepared = ScaleBicubic(tile, tileW, tileH, scale, out int preparedW, out int preparedH);
-                List<RawWord> words = await RecognizePreparedAsync(
+                TileOcrResult tileResult = await RecognizePreparedAsync(
                     engine, prepared, preparedW, preparedH, scale, offsetX + tileX, offsetY + tileY,
                     tileW, tileH, tileX, tileY, width, height, offsetX, offsetY, ct).ConfigureAwait(false);
 
-                if (words.Count == 0)
+                if (tileResult.Words.Count == 0)
                 {
                     byte[] enhanced = EnhanceGrayscale(prepared, preparedW, preparedH);
-                    List<RawWord> fallbackWords = await RecognizePreparedAsync(
+                    TileOcrResult fallbackResult = await RecognizePreparedAsync(
                         engine, enhanced, preparedW, preparedH, scale, offsetX + tileX, offsetY + tileY,
                         tileW, tileH, tileX, tileY, width, height, offsetX, offsetY, ct).ConfigureAwait(false);
-                    if (fallbackWords.Count > 0)
+                    if (fallbackResult.Words.Count > 0)
                     {
-                        words = fallbackWords;
+                        tileResult = fallbackResult;
                         fallbackUsed = true;
                         preprocess = $"bicubic-{scaleLabel}-grayscale-contrast-autoinvert";
                     }
                 }
 
-                collected.AddRange(words);
+                collected.AddRange(tileResult.Words);
+                if (tileCount == 1)
+                {
+                    singleTileLines = tileResult.Lines;
+                }
             }
         }
 
@@ -855,7 +860,7 @@ public static class OcrService
         List<RawLine> rawLines;
         if (tileCount == 1)
         {
-            rawLines = BuildLinesFromTile(collected);
+            rawLines = singleTileLines is { Count: > 0 } ? singleTileLines : BuildLinesFromTile(collected);
         }
         else
         {
@@ -966,13 +971,14 @@ public static class OcrService
         return (engine, engine.RecognizerLanguage.LanguageTag);
     }
 
-    private static async Task<List<RawWord>> RecognizePreparedAsync(
+    private static async Task<TileOcrResult> RecognizePreparedAsync(
         OcrEngine engine, byte[] prepared, int preparedWidth, int preparedHeight, double scale,
         int tileGlobalX, int tileGlobalY, int tileWidth, int tileHeight, int tileLocalX, int tileLocalY,
         int regionWidth, int regionHeight, int regionOffsetX, int regionOffsetY, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
         var words = new List<RawWord>();
+        var lines = new List<RawLine>();
         try
         {
             var buffer = CryptographicBuffer.CreateFromByteArray(prepared);
@@ -1010,6 +1016,7 @@ public static class OcrService
                     continue;
                 }
 
+                var lineWords = new List<RawWord>();
                 foreach (OcrWord word in line.Words)
                 {
                     string text = word.Text.Trim();
@@ -1033,7 +1040,17 @@ public static class OcrService
                         y1 = Math.Min(regionMaxY, y0 + 1);
                     }
 
-                    words.Add(new RawWord(text, x0, y0, Math.Max(1, x1 - x0), Math.Max(1, y1 - y0)));
+                    var rawWord = new RawWord(text, x0, y0, Math.Max(1, x1 - x0), Math.Max(1, y1 - y0));
+                    lineWords.Add(rawWord);
+                    words.Add(rawWord);
+                }
+
+                if (lineWords.Count > 0)
+                {
+                    string lineText = string.IsNullOrWhiteSpace(line.Text)
+                        ? JoinWords(lineWords)
+                        : NormalizeRecognizedLineText(line.Text);
+                    lines.Add(new RawLine(lineWords, lineText));
                 }
             }
         }
@@ -1046,7 +1063,7 @@ public static class OcrService
             throw new OcrException($"Windows OCR 识别失败：{ex.Message}");
         }
 
-        return words;
+        return new TileOcrResult(words, lines);
     }
 
     private static bool IsClippedInteriorLine(
@@ -1393,7 +1410,8 @@ public static class OcrService
             int lh = Math.Max(1, lb - ly);
             lines.Add(new OcrLineResult
             {
-                Text = JoinWords(rawLine.Words),
+                Text = NormalizeRecognizedLineText(
+                    string.IsNullOrWhiteSpace(rawLine.Text) ? JoinWords(rawLine.Words) : rawLine.Text),
                 X = lx,
                 Y = ly,
                 Width = lw,
@@ -1409,6 +1427,57 @@ public static class OcrService
 
         allWords.Sort((a, b) => a.Y != b.Y ? a.Y.CompareTo(b.Y) : a.X.CompareTo(b.X));
         return (lines, allWords);
+    }
+
+    private static string NormalizeRecognizedLineText(string text)
+    {
+        string normalized = string.Join(' ', text
+            .Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+        if (normalized.Length <= 1)
+        {
+            return normalized;
+        }
+
+        var builder = new StringBuilder(normalized.Length);
+        for (int i = 0; i < normalized.Length; i++)
+        {
+            char current = normalized[i];
+            if (current == ' ' && i > 0 && i + 1 < normalized.Length)
+            {
+                char previous = normalized[i - 1];
+                char next = normalized[i + 1];
+                bool previousCjk = IsCjk(previous);
+                bool nextCjk = IsCjk(next);
+                if (previousCjk && nextCjk)
+                {
+                    continue;
+                }
+
+                // Keep a space between Latin text and CJK, but remove extra spaces before Chinese punctuation.
+                if (previousCjk && IsCjkPunctuation(next))
+                {
+                    continue;
+                }
+            }
+
+            builder.Append(current);
+        }
+
+        return builder.ToString();
+    }
+
+    private static bool IsCjk(char c)
+    {
+        return c is >= '\u3400' and <= '\u9FFF'
+            or >= '\uF900' and <= '\uFAFF'
+            or >= '\u3040' and <= '\u30FF'
+            or >= '\uAC00' and <= '\uD7AF';
+    }
+
+    private static bool IsCjkPunctuation(char c)
+    {
+        return c is >= '\u3000' and <= '\u303F'
+            or >= '\uFF00' and <= '\uFFEF';
     }
 
     private static string JoinWords(IReadOnlyList<RawWord> rawWords)
@@ -1488,14 +1557,19 @@ public static class OcrService
         public double CenterY => Top + Height / 2;
     }
 
+    private sealed record TileOcrResult(List<RawWord> Words, List<RawLine> Lines);
+
     private sealed class RawLine
     {
-        public RawLine(List<RawWord> words)
+        public RawLine(List<RawWord> words, string? text = null)
         {
             Words = words;
+            Text = text ?? string.Empty;
         }
 
         public List<RawWord> Words { get; }
+
+        public string Text { get; }
     }
 
     private sealed class LineGroup

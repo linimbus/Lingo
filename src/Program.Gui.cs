@@ -23,7 +23,7 @@ public static partial class Program
         {
             "steps", "stopOnError", "dryRun", "compact", "output", "outputPath", "dataDir", "data-dir",
             "allowActions", "denyActions", "blockDangerousKeys", "timeoutMs",
-            "delayBetweenMs", "defaultDelayMs",
+            "delayBetweenMs", "defaultDelayMs", "delayMs",
         };
 
         private readonly JsonElement _element;
@@ -55,8 +55,7 @@ public static partial class Program
                 }
             }
 
-            if (_fallbackProperties is not null &&
-                !(names.Length > 0 && RootOnlyKeys.Contains(names[0])))
+            if (_fallbackProperties is not null && !names.Any(RootOnlyKeys.Contains))
             {
                 foreach (string name in names)
                 {
@@ -82,6 +81,16 @@ public static partial class Program
             foreach (JsonProperty property in element.EnumerateObject())
             {
                 index.TryAdd(property.Name, property.Value);
+            }
+
+            // Nested "vision" options are exposed as flattened lookup keys so step/root
+            // vision overrides work without duplicating every visual field on each action.
+            if (index.TryGetValue("vision", out JsonElement vision) && vision.ValueKind == JsonValueKind.Object)
+            {
+                foreach (JsonProperty property in vision.EnumerateObject())
+                {
+                    index.TryAdd(property.Name, property.Value);
+                }
             }
 
             return index;
@@ -384,12 +393,12 @@ public static partial class Program
 
     private static readonly HashSet<string> RootAllowedKeys = new(StringComparer.OrdinalIgnoreCase)
     {
-        "dataDir", "dryRun", "output", "compact", "stopOnError",
-        "delayBetweenMs", "defaultDelayMs", "timeoutMs",
+        "steps", "vision", "window", "delayMs", "stopOnError", "timeoutMs",
+        "dataDir", "dryRun", "output", "compact",
+        "delayBetweenMs", "defaultDelayMs",
         "allowActions", "denyActions", "blockDangerousKeys",
-        "language", "languageTag", "model", "cacheDir", "noCache",
+        "language", "languageTag", "model", "cacheDir", "noCache", "cache",
         "backend", "inputSize", "confidence", "iou", "maxDetections",
-        "steps",
     };
 
     private static void ValidateRootKeys(JsonElement root)
@@ -626,7 +635,7 @@ public static partial class Program
             }
 
             bool stopOnError = rootArgs.GetBool("stopOnError", true);
-            DelayRange? defaultDelayBetween = rootArgs.GetDelay("delayBetweenMs", "defaultDelayMs");
+            DelayRange? defaultDelayBetween = rootArgs.GetDelay("delayBetweenMs", "defaultDelayMs", "delayMs");
             bool globalDryRun = rootArgs.GetBool("dryRun");
             bool compact = rootArgs.GetBool("compact");
             string? outputPath = rootArgs.GetString("output");
@@ -842,6 +851,8 @@ public static partial class Program
     {
         switch (action)
         {
+            case "observe":
+                return await GuiStepObserveAsync(step, dryRun, token, context).ConfigureAwait(false);
             case "windows":
                 return GuiStepWindows(step);
             case "focus":
@@ -857,10 +868,12 @@ public static partial class Program
                 return GuiStepWindowMove(step, dryRun, token);
             case "window-resize":
                 return GuiStepWindowResize(step, dryRun, token);
+            case "window":
+                return GuiStepWindowCommand(step, dryRun, token);
             case "cursor":
                 return GuiStepCursor(step, dryRun);
             case "move":
-                return GuiStepMove(step, dryRun);
+                return step.Has("durationMs") ? GuiStepHover(step, dryRun) : GuiStepMove(step, dryRun);
             case "hover":
                 return GuiStepHover(step, dryRun);
             case "click":
@@ -885,6 +898,11 @@ public static partial class Program
             case "keyup":
                 return GuiStepKeyDownUp(step, action == "keydown", dryRun);
             case "clipboard":
+                if (string.Equals(step.GetString("operation"), "paste", StringComparison.OrdinalIgnoreCase))
+                {
+                    return GuiStepPaste(step, dryRun);
+                }
+
                 return GuiStepClipboard(step, dryRun);
             case "paste":
                 return GuiStepPaste(step, dryRun);
@@ -906,6 +924,8 @@ public static partial class Program
                 return await GuiStepAnalyzeAsync(step, dryRun, token, context).ConfigureAwait(false);
             case "info":
                 return GuiStepInfo(step, context);
+            case "file":
+                return await GuiStepFileAsync(step, dryRun, token, context).ConfigureAwait(false);
             default:
                 throw new CliUsageException($"{step.Context}: 未知动作 '{action}'。");
         }
@@ -913,6 +933,17 @@ public static partial class Program
 
     private static (string? Process, string? Title, string? Class, long? Hwnd) GetWindowSelector(StepArgs step)
     {
+        if (step.TryGetValue(out JsonElement windowElement, "window") &&
+            windowElement.ValueKind == JsonValueKind.Object)
+        {
+            var windowArgs = new StepArgs(windowElement, $"{step.Context}.window");
+            return (
+                windowArgs.GetString("process"),
+                windowArgs.GetString("title"),
+                windowArgs.GetString("class", "className"),
+                windowArgs.GetHwnd("hwnd"));
+        }
+
         return (
             step.GetString("process"),
             step.GetString("title"),
@@ -976,15 +1007,31 @@ public static partial class Program
 
     private static JsonObject GuiStepWindows(StepArgs step)
     {
+        (string? process, string? title, string? cls, _) = GetWindowSelector(step);
         IReadOnlyList<WindowMatchInfo> rows = InputAutomationService.ListWindows(
-            step.GetString("process"),
-            step.GetString("title"),
-            step.GetString("class", "className"),
+            process,
+            title,
+            cls,
             step.GetBool("all") || step.GetBool("includeAll"));
         return new JsonObject
         {
             ["count"] = rows.Count,
             ["windows"] = new JsonArray(rows.Select(row => (JsonNode?)WindowToNode(row)).ToArray()),
+        };
+    }
+
+    private static JsonObject GuiStepWindowCommand(StepArgs step, bool dryRun, CancellationToken token)
+    {
+        string operation = (step.GetString("operation") ?? "focus").Trim().ToLowerInvariant().Replace('_', '-');
+        return operation switch
+        {
+            "focus" => GuiStepFocus(step, dryRun, token),
+            "close" or "minimize" or "maximize" or "restore" =>
+                GuiStepWindowOp(step, operation, dryRun, token),
+            "move" => GuiStepWindowMove(step, dryRun, token),
+            "resize" => GuiStepWindowResize(step, dryRun, token),
+            _ => throw new CliUsageException(
+                $"{step.Context}: window operation 只能是 focus、close、minimize、maximize、restore、move 或 resize。"),
         };
     }
 
@@ -1028,6 +1075,14 @@ public static partial class Program
 
         string? waitProcess = step.GetString("waitProcess");
         string? waitTitle = step.GetString("waitTitle");
+        if (step.TryGetValue(out JsonElement waitElement, "wait") &&
+            waitElement.ValueKind == JsonValueKind.Object)
+        {
+            var waitArgs = new StepArgs(waitElement, $"{step.Context}.wait");
+            waitProcess = waitArgs.GetString("process") ?? waitProcess;
+            waitTitle = waitArgs.GetString("title") ?? waitTitle;
+        }
+
         bool autoFocus = step.GetBool("focus", true);
         if (dryRun)
         {
@@ -1437,12 +1492,23 @@ public static partial class Program
         }
 
         int interval = step.GetInt("intervalMs", 0, 2000) ?? 8;
+        string? submit = step.GetString("submit");
         if (!dryRun)
         {
             InputAutomationService.TypeText(text, interval);
+            if (!string.IsNullOrWhiteSpace(submit))
+            {
+                InputAutomationService.PressKey(submit.Trim());
+            }
         }
 
-        return new JsonObject { ["textLength"] = text.Length, ["intervalMs"] = interval };
+        var result = new JsonObject { ["textLength"] = text.Length, ["intervalMs"] = interval };
+        if (!string.IsNullOrWhiteSpace(submit))
+        {
+            result["submit"] = submit.Trim();
+        }
+
+        return result;
     }
 
     private static JsonObject GuiStepKey(StepArgs step, bool dryRun)
@@ -1732,7 +1798,7 @@ public static partial class Program
     {
         bool hasWindow = HasWindowSelector(step, out string? process, out string? title, out string? cls, out long? hwnd);
         string? textNeedle = step.GetString("text");
-        string? elementNeedle = step.GetString("elementLabel", "element-label");
+        string? elementNeedle = step.GetString("elementLabel", "element-label", "element");
         bool hasText = !string.IsNullOrWhiteSpace(textNeedle);
         bool hasElement = !string.IsNullOrWhiteSpace(elementNeedle);
         if (!hasWindow && !hasText && !hasElement)
@@ -1897,7 +1963,7 @@ public static partial class Program
             settings.ElementCacheDirectory = cacheDir.Trim().Trim('"');
         }
 
-        if (step.GetBool("noCache"))
+        if (step.GetBool("noCache") || !step.GetBool("cache", true))
         {
             settings.ElementCacheEnabled = false;
             settings.OcrCacheEnabled = false;
@@ -2520,6 +2586,564 @@ public static partial class Program
         }
 
         return result;
+    }
+
+    private static async Task<JsonObject> GuiStepObserveAsync(
+        StepArgs step, bool dryRun, CancellationToken token, GuiChainContext context)
+    {
+        string mode = (step.GetString("mode") ?? "all").Trim().ToLowerInvariant();
+        if (mode is "text" or "element")
+        {
+            // OCR is always fused into element observation now; keep legacy mode names as aliases.
+            mode = "all";
+        }
+
+        if (mode is not ("all" or "windows" or "env"))
+        {
+            throw new CliUsageException($"{step.Context}: observe mode 只能是 all、windows 或 env。");
+        }
+
+        if (mode == "env")
+        {
+            JsonObject env = GuiStepInfo(step, context);
+            env["mode"] = mode;
+            return env;
+        }
+
+        if (mode == "windows")
+        {
+            JsonObject info = GuiStepInfo(step, context);
+            JsonObject windows = GuiStepWindows(step);
+            info["mode"] = mode;
+            info["windowCount"] = windows["count"]?.DeepClone();
+            info["windows"] = windows["windows"]?.DeepClone();
+            return info;
+        }
+
+        JsonObject combined = await GuiStepAnalyzeAsync(step, dryRun, token, context).ConfigureAwait(false);
+        if (dryRun)
+        {
+            return combined;
+        }
+
+        JsonObject environment = GuiStepInfo(step, context);
+        JsonObject allWindows = GuiStepWindows(step);
+        foreach (KeyValuePair<string, JsonNode?> pair in environment)
+        {
+            if (!combined.ContainsKey(pair.Key))
+            {
+                combined[pair.Key] = pair.Value?.DeepClone();
+            }
+        }
+
+        combined["mode"] = mode;
+        combined["windowCount"] = allWindows["count"]?.DeepClone();
+        combined["windows"] = allWindows["windows"]?.DeepClone();
+
+        string? query = step.GetString("query");
+        if (!string.IsNullOrWhiteSpace(query))
+        {
+            FilterObserveResultByQuery(combined, query.Trim());
+        }
+
+        return combined;
+    }
+
+    private static void FilterObserveResultByQuery(JsonObject result, string query)
+    {
+        string needle = NormalizeMatchText(query);
+        result["query"] = query;
+
+        JsonArray? elements = null;
+        if (result["elements"] is JsonObject elementsObject &&
+            elementsObject["elements"] is JsonArray nestedElements)
+        {
+            elements = nestedElements;
+        }
+        else if (result["elements"] is JsonArray directElements)
+        {
+            elements = directElements;
+        }
+
+        if (elements is not null)
+        {
+            int total = elements.Count;
+            var filtered = new JsonArray();
+            foreach (JsonNode? node in elements)
+            {
+                if (node is JsonObject elementObj && ElementMatchesQuery(elementObj, needle))
+                {
+                    filtered.Add(elementObj.DeepClone());
+                }
+            }
+
+            if (result["elements"] is JsonObject elementsObjectResult)
+            {
+                elementsObjectResult["elements"] = filtered;
+                elementsObjectResult["elementCount"] = filtered.Count;
+                elementsObjectResult["totalElementCount"] = total;
+            }
+            else
+            {
+                result["elements"] = filtered;
+                result["elementCount"] = filtered.Count;
+                result["totalElementCount"] = total;
+            }
+        }
+
+        if (result["lines"] is JsonArray lines)
+        {
+            var matchedLines = new JsonArray();
+            var matchedText = new List<string>();
+            foreach (JsonNode? node in lines)
+            {
+                if (node is not JsonObject line)
+                {
+                    continue;
+                }
+
+                string lineText = ReadNodeString(line, "text") ?? ReadNodeString(line, "lineText") ?? string.Empty;
+                if (NormalizeMatchText(lineText).Contains(needle, StringComparison.Ordinal))
+                {
+                    matchedLines.Add(line.DeepClone());
+                    matchedText.Add(lineText);
+                }
+            }
+
+            string text = string.Join("\n", matchedText);
+            result["lines"] = matchedLines;
+            result["lineCount"] = matchedLines.Count;
+            result["text"] = text;
+            result["hasText"] = matchedLines.Count > 0;
+            result["charCount"] = text.Length;
+            result.Remove("words");
+            result["wordCount"] = 0;
+        }
+        else if (result["text"] is JsonValue textValue && textValue.TryGetValue(out string? fullText) &&
+                 fullText is not null)
+        {
+            string[] matchedLines = fullText
+                .Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                .Where(line => NormalizeMatchText(line).Contains(needle, StringComparison.Ordinal))
+                .ToArray();
+            string text = string.Join("\n", matchedLines);
+            result["text"] = text;
+            result["hasText"] = matchedLines.Length > 0;
+            result["charCount"] = text.Length;
+        }
+    }
+
+    private static string? ReadNodeString(JsonObject obj, string name)
+    {
+        return obj[name] is JsonValue value && value.TryGetValue(out string? text) ? text : null;
+    }
+
+    private static bool ElementMatchesQuery(JsonObject element, string normalizedQuery)
+    {
+        foreach (string name in new[] { "label", "text", "type", "className" })
+        {
+            string value = ReadNodeString(element, name) ?? string.Empty;
+            if (NormalizeMatchText(value).Contains(normalizedQuery, StringComparison.Ordinal))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static async Task<JsonObject> GuiStepFileAsync(
+        StepArgs step, bool dryRun, CancellationToken token, GuiChainContext context)
+    {
+        token.ThrowIfCancellationRequested();
+        await Task.CompletedTask.ConfigureAwait(false);
+        string operation = (step.GetString("operation") ?? string.Empty).Trim().ToLowerInvariant();
+        if (operation is not ("write" or "mkdir" or "rename" or "delete"))
+        {
+            throw new CliUsageException(
+                $"{step.Context}: file operation 只能是 write、mkdir、rename 或 delete。");
+        }
+
+        AppSettings settings = context.GetBaseSettings();
+        string path = ResolveManagedFilePath(step.RequireString("path"), step.Context, settings, operation);
+
+        if (operation == "write")
+        {
+            return FileWrite(step, path, dryRun);
+        }
+
+        if (operation == "mkdir")
+        {
+            bool parents = step.GetBool("parents", true);
+            bool existed = Directory.Exists(path);
+            if (File.Exists(path))
+            {
+                throw new LingoException($"路径已存在且不是目录：{path}");
+            }
+
+            if (!dryRun)
+            {
+                if (!parents && !Directory.Exists(Path.GetDirectoryName(path)))
+                {
+                    throw new LingoException($"父目录不存在：{Path.GetDirectoryName(path)}（可设置 parents:true）");
+                }
+
+                Directory.CreateDirectory(path);
+            }
+
+            return new JsonObject
+            {
+                ["operation"] = "mkdir",
+                ["path"] = path,
+                ["created"] = !existed,
+                ["existedBefore"] = existed,
+                ["parents"] = parents,
+            };
+        }
+
+        if (operation == "rename")
+        {
+            string toRaw = step.RequireString("to");
+            string to = ResolveManagedFilePath(toRaw, $"{step.Context}.to", settings, operation);
+            bool overwrite = step.GetBool("overwrite");
+            bool parents = step.GetBool("parents");
+            bool sourceIsFile = File.Exists(path);
+            bool sourceIsDir = Directory.Exists(path);
+            if (!sourceIsFile && !sourceIsDir)
+            {
+                throw new LingoException($"源路径不存在：{path}");
+            }
+
+            bool targetExists = File.Exists(to) || Directory.Exists(to);
+            if (targetExists && !overwrite)
+            {
+                throw new LingoException($"目标路径已存在：{to}（可设置 overwrite:true）");
+            }
+
+            if (targetExists && overwrite && !sourceIsFile)
+            {
+                throw new LingoException($"目录重命名不支持覆盖已有目标：{to}");
+            }
+
+            string? targetParent = Path.GetDirectoryName(to);
+            if (!dryRun)
+            {
+                if (!string.IsNullOrEmpty(targetParent) && !Directory.Exists(targetParent))
+                {
+                    if (!parents)
+                    {
+                        throw new LingoException($"目标父目录不存在：{targetParent}（可设置 parents:true）");
+                    }
+
+                    Directory.CreateDirectory(targetParent);
+                }
+
+                if (sourceIsFile)
+                {
+                    File.Move(path, to, overwrite);
+                }
+                else
+                {
+                    Directory.Move(path, to);
+                }
+            }
+
+            return new JsonObject
+            {
+                ["operation"] = "rename",
+                ["from"] = path,
+                ["to"] = to,
+                ["moved"] = !dryRun,
+                ["overwritten"] = targetExists && overwrite,
+                ["kind"] = sourceIsFile ? "file" : "directory",
+            };
+        }
+
+        // delete
+        bool recursive = step.GetBool("recursive");
+        bool fileExists = File.Exists(path);
+        bool dirExists = Directory.Exists(path);
+        if (!fileExists && !dirExists)
+        {
+            throw new LingoException($"路径不存在：{path}");
+        }
+
+        if (dirExists && !recursive &&
+            Directory.EnumerateFileSystemEntries(path).Any())
+        {
+            throw new LingoException($"目录非空，删除需要设置 recursive:true：{path}");
+        }
+
+        if (!dryRun)
+        {
+            if (fileExists)
+            {
+                File.Delete(path);
+            }
+            else
+            {
+                Directory.Delete(path, recursive);
+            }
+        }
+
+        return new JsonObject
+        {
+            ["operation"] = "delete",
+            ["path"] = path,
+            ["deleted"] = !dryRun,
+            ["recursive"] = recursive,
+            ["kind"] = fileExists ? "file" : "directory",
+        };
+    }
+
+    private static JsonObject FileWrite(StepArgs step, string path, bool dryRun)
+    {
+        string mode = (step.GetString("mode") ?? "create").Trim().ToLowerInvariant();
+        if (mode is not ("create" or "overwrite" or "append"))
+        {
+            throw new CliUsageException($"{step.Context}: file write mode 只能是 create、overwrite 或 append。");
+        }
+
+        if (Directory.Exists(path))
+        {
+            throw new LingoException($"路径是目录，不能写入文件：{path}");
+        }
+
+        bool exists = File.Exists(path);
+        if (mode == "create" && exists)
+        {
+            throw new LingoException($"文件已存在：{path}（可改用 overwrite 或 append）");
+        }
+
+        bool parents = step.GetBool("parents");
+        string? parent = Path.GetDirectoryName(path);
+        if (!string.IsNullOrEmpty(parent) && !Directory.Exists(parent))
+        {
+            if (!parents)
+            {
+                throw new LingoException($"父目录不存在：{parent}（可设置 parents:true）");
+            }
+
+            if (!dryRun)
+            {
+                Directory.CreateDirectory(parent);
+            }
+        }
+
+        string content = step.GetString("content") ?? string.Empty;
+        Encoding encoding = ResolveFileEncoding(step.GetString("encoding"));
+        byte[] bytes = encoding.GetBytes(content);
+        if (!dryRun)
+        {
+            WriteFileAtomic(path, content, encoding, mode);
+        }
+
+        return new JsonObject
+        {
+            ["operation"] = "write",
+            ["mode"] = mode,
+            ["path"] = path,
+            ["bytes"] = bytes.Length,
+            ["created"] = mode != "append" ? !exists : false,
+            ["overwritten"] = mode == "overwrite" && exists,
+            ["appended"] = mode == "append",
+            ["encoding"] = NormalizeEncodingName(step.GetString("encoding")),
+        };
+    }
+
+    private static void WriteFileAtomic(string path, string content, Encoding encoding, string mode)
+    {
+        if (mode == "append")
+        {
+            using var appendStream = new FileStream(path, FileMode.Append, FileAccess.Write, FileShare.Read);
+            using var appendWriter = new StreamWriter(appendStream, encoding);
+            appendWriter.Write(content);
+            appendWriter.Flush();
+            return;
+        }
+
+        if (mode == "create")
+        {
+            using var createStream = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+            using var createWriter = new StreamWriter(createStream, encoding);
+            createWriter.Write(content);
+            createWriter.Flush();
+            return;
+        }
+
+        string directory = Path.GetDirectoryName(path) ?? Directory.GetCurrentDirectory();
+        string tempPath = Path.Combine(
+            directory, "." + Path.GetFileName(path) + "." + Environment.ProcessId + "." + Guid.NewGuid().ToString("N") + ".tmp");
+        try
+        {
+            using (var stream = new FileStream(tempPath, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            using (var writer = new StreamWriter(stream, encoding))
+            {
+                writer.Write(content);
+                writer.Flush();
+            }
+
+            File.Move(tempPath, path, overwrite: true);
+        }
+        catch
+        {
+            try
+            {
+                File.Delete(tempPath);
+            }
+            catch
+            {
+                // best effort cleanup
+            }
+
+            throw;
+        }
+    }
+
+    private static string ResolveManagedFilePath(string rawPath, string context, AppSettings settings, string operation)
+    {
+        string trimmed = (rawPath ?? string.Empty).Trim().Trim('"');
+        if (trimmed.Length == 0)
+        {
+            throw new CliUsageException($"{context}: 文件路径不能为空。");
+        }
+
+        string fullPath;
+        try
+        {
+            fullPath = Path.GetFullPath(trimmed);
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException or
+                                       System.Security.SecurityException)
+        {
+            throw new CliUsageException($"{context}: 路径无效：{ex.Message}");
+        }
+
+        string root = Path.GetPathRoot(fullPath) ?? string.Empty;
+        if (string.Equals(fullPath.TrimEnd('\\', '/'), root.TrimEnd('\\', '/'), StringComparison.OrdinalIgnoreCase))
+        {
+            throw new LingoException($"{context}: 不允许直接操作磁盘根目录：{fullPath}");
+        }
+
+        if (IsProtectedSystemPath(fullPath))
+        {
+            throw new LingoException($"{context}: 不允许操作系统目录：{fullPath}");
+        }
+
+        List<string> allowedRoots = GetAllowedFileRoots(settings);
+        if (allowedRoots.Count > 0 && !allowedRoots.Any(r => IsPathWithinRoot(fullPath, r)))
+        {
+            throw new LingoException(
+                $"{context}: 路径不在允许的 fileRoots 范围内：{fullPath}。允许目录：{string.Join(", ", allowedRoots)}");
+        }
+
+        return fullPath;
+    }
+
+    private static List<string> GetAllowedFileRoots(AppSettings settings)
+    {
+        var values = new List<string>();
+        if (settings.FileRoots is not null)
+        {
+            values.AddRange(settings.FileRoots);
+        }
+
+        string? env = Environment.GetEnvironmentVariable("LINGO_FILE_ROOTS");
+        if (!string.IsNullOrWhiteSpace(env))
+        {
+            values.AddRange(env.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
+        }
+
+        var roots = new List<string>();
+        foreach (string value in values)
+        {
+            string trimmed = (value ?? string.Empty).Trim().Trim('"');
+            if (trimmed.Length == 0)
+            {
+                continue;
+            }
+
+            try
+            {
+                string full = Path.GetFullPath(trimmed);
+                if (!roots.Contains(full, StringComparer.OrdinalIgnoreCase))
+                {
+                    roots.Add(full);
+                }
+            }
+            catch
+            {
+                // Ignore invalid configured roots.
+            }
+        }
+
+        return roots;
+    }
+
+    private static bool IsPathWithinRoot(string path, string root)
+    {
+        string normalizedRoot = root.TrimEnd('\\', '/');
+        if (string.Equals(path, normalizedRoot, StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        string prefix = normalizedRoot + Path.DirectorySeparatorChar;
+        return path.StartsWith(prefix, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool IsProtectedSystemPath(string fullPath)
+    {
+        string[] protectedDirs =
+        {
+            Environment.GetFolderPath(Environment.SpecialFolder.Windows),
+            Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
+            Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86),
+            Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
+        };
+        foreach (string dir in protectedDirs)
+        {
+            if (string.IsNullOrWhiteSpace(dir))
+            {
+                continue;
+            }
+
+            string normalized = Path.GetFullPath(dir).TrimEnd('\\', '/');
+            if (string.Equals(fullPath, normalized, StringComparison.OrdinalIgnoreCase) ||
+                fullPath.StartsWith(normalized + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static Encoding ResolveFileEncoding(string? value)
+    {
+        string name = NormalizeEncodingName(value);
+        return name switch
+        {
+            "utf-8-bom" => new UTF8Encoding(true),
+            "utf-16le" => new UnicodeEncoding(false, false),
+            "utf-16be" => new UnicodeEncoding(true, false),
+            "ascii" => Encoding.ASCII,
+            _ => new UTF8Encoding(false),
+        };
+    }
+
+    private static string NormalizeEncodingName(string? value)
+    {
+        string name = (value ?? "utf-8").Trim().ToLowerInvariant();
+        return name switch
+        {
+            "utf8" or "utf-8" => "utf-8",
+            "utf8-bom" or "utf-8-bom" or "utf-8-sig" => "utf-8-bom",
+            "utf16" or "utf-16" or "utf16le" or "utf-16le" or "unicode" => "utf-16le",
+            "utf16be" or "utf-16be" => "utf-16be",
+            "ascii" => "ascii",
+            _ => throw new CliUsageException($"不支持的文本编码：{value}（可选 utf-8、utf-8-bom、utf-16le、utf-16be、ascii）。"),
+        };
     }
 
     private static JsonObject GuiStepInfo(StepArgs step, GuiChainContext context)

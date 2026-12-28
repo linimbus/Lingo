@@ -1247,28 +1247,61 @@ public sealed class AgentEngine
             ["compact"] = true,
             ["stopOnError"] = false,
             ["steps"] = new JsonArray(
-                MakeStep("info"),
-                MakeStep("analyze", s =>
+                MakeStep("observe", s =>
                 {
-                    s["ocr"] = true;
-                    s["elements"] = true;
+                    s["mode"] = "all";
                     if (savePath is not null)
                     {
                         s["savePath"] = savePath;
                     }
-                }),
-                MakeStep("windows", s => s["all"] = true)),
+                })),
         };
 
         McpToolResult result = await mcp.RunChainAsync(chain, cancellationToken).ConfigureAwait(false);
-        if (result.Result is not JsonObject root || root["steps"] is not JsonArray steps)
+        JsonObject? infoStep = null;
+        JsonObject? analyzeStep = null;
+        JsonObject? windowsStep = null;
+        if (result.Result is JsonObject observeRoot && observeRoot["steps"] is JsonArray observeSteps)
         {
-            throw new InvalidOperationException(result.ErrorMessage ?? "MCP 观察动作链没有返回 steps。");
+            JsonObject? observeStep = FindStep(observeSteps, "observe");
+            if (observeStep is not null && GetBool(observeStep, "ok", false))
+            {
+                infoStep = observeStep;
+                analyzeStep = observeStep;
+                windowsStep = observeStep;
+            }
         }
 
-        JsonObject? infoStep = FindStep(steps, "info");
-        JsonObject? analyzeStep = FindStep(steps, "analyze");
-        JsonObject? windowsStep = FindStep(steps, "windows");
+        if (infoStep is null)
+        {
+            // Fallback for older MCP servers or model-unavailable observations.
+            var legacyChain = new JsonObject
+            {
+                ["compact"] = true,
+                ["stopOnError"] = false,
+                ["steps"] = new JsonArray(
+                    MakeStep("info"),
+                    MakeStep("analyze", s =>
+                    {
+                        s["ocr"] = true;
+                        s["elements"] = true;
+                        if (savePath is not null)
+                        {
+                            s["savePath"] = savePath;
+                        }
+                    }),
+                    MakeStep("windows", s => s["all"] = true)),
+            };
+            result = await mcp.RunChainAsync(legacyChain, cancellationToken).ConfigureAwait(false);
+            if (result.Result is not JsonObject root || root["steps"] is not JsonArray steps)
+            {
+                throw new InvalidOperationException(result.ErrorMessage ?? "MCP 观察动作链没有返回 steps。");
+            }
+
+            infoStep = FindStep(steps, "info");
+            analyzeStep = FindStep(steps, "analyze");
+            windowsStep = FindStep(steps, "windows");
+        }
 
         JsonObject? ocrSource = analyzeStep;
         string? modelError = null;
@@ -1517,7 +1550,8 @@ public sealed class AgentEngine
             return string.Empty;
         }
 
-        var items = new List<(bool Foreground, string Line)>();
+        var items = new List<(bool Foreground, bool HasTitle, long Area, string Line)>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (JsonNode? node in windows)
         {
             if (node is not JsonObject window)
@@ -1539,11 +1573,46 @@ public sealed class AgentEngine
             int y = ReadInt(window, "y", 0);
             int w = ReadInt(window, "width", 0);
             int h = ReadInt(window, "height", 0);
-            items.Add((foreground, $"- {(foreground ? "[前台] " : string.Empty)}{process} | {title} | class={cls} | ({x},{y},{w},{h})"));
+
+            // Skip off-screen, tiny and system/helper windows that only add prompt noise.
+            if (!foreground &&
+                (x + w <= 0 || y + h <= 0 || x > 20000 || y > 20000 || w < 60 || h < 40))
+            {
+                continue;
+            }
+
+            if (process.Equals("TextInputHost", StringComparison.OrdinalIgnoreCase) ||
+                process.Equals("AutoUnlock", StringComparison.OrdinalIgnoreCase) ||
+                process.Equals("iRecord", StringComparison.OrdinalIgnoreCase) ||
+                cls.Equals("Progman", StringComparison.OrdinalIgnoreCase) ||
+                cls.Equals("WorkerW", StringComparison.OrdinalIgnoreCase) ||
+                cls.Equals("Shell_TrayWnd", StringComparison.OrdinalIgnoreCase) ||
+                cls.Equals("EdgeUiInputTopWndClass", StringComparison.OrdinalIgnoreCase) ||
+                cls.Equals("RTC Simple Window Class", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            if (title.Length == 0 &&
+                (process.Equals("explorer", StringComparison.OrdinalIgnoreCase) ||
+                 cls.Equals("ApplicationFrameWindow", StringComparison.OrdinalIgnoreCase)))
+            {
+                continue;
+            }
+
+            string line = $"- {(foreground ? "[前台] " : string.Empty)}{process} | {title} | class={cls} | ({x},{y},{w},{h})";
+            if (!seen.Add(line))
+            {
+                continue;
+            }
+
+            items.Add((foreground, title.Length > 0, (long)Math.Max(0, w) * Math.Max(0, h), line));
         }
 
         return string.Join("\n", items
             .OrderByDescending(i => i.Foreground)
+            .ThenByDescending(i => i.HasTitle)
+            .ThenByDescending(i => i.Area)
             .Take(maxCount)
             .Select(i => i.Line));
     }
@@ -1584,11 +1653,27 @@ public sealed class AgentEngine
                     continue;
                 }
 
+                int x = ReadInt(window, "x", 0);
+                int y = ReadInt(window, "y", 0);
+                int w = ReadInt(window, "width", 0);
+                int h = ReadInt(window, "height", 0);
+                if (x + w <= 0 || y + h <= 0 || w < 60 || h < 40)
+                {
+                    continue;
+                }
+
+                string process = JsonText.GetString(window, "processName") ?? string.Empty;
+                if (process.Equals("TextInputHost", StringComparison.OrdinalIgnoreCase) ||
+                    process.Equals("AutoUnlock", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
                 string title = JsonText.GetString(window, "title") ?? string.Empty;
                 string cls = JsonText.GetString(window, "className") ?? string.Empty;
                 if (cls.Contains("#32770", StringComparison.OrdinalIgnoreCase) || cls.Contains("Dialog", StringComparison.OrdinalIgnoreCase))
                 {
-                    AddIfMatch($"{JsonText.GetString(window, "processName")}: {title}");
+                    AddIfMatch($"{process}: {title}");
                 }
                 else
                 {
@@ -1618,8 +1703,8 @@ public sealed class AgentEngine
 
         var readOnlyActions = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {
-            "info", "windows", "ocr", "elements", "find-text", "find-element", "analyze",
-            "screenshot", "wait", "wait-for", "cursor",
+            "observe", "info", "windows", "ocr", "elements", "find-text", "find-element", "analyze",
+            "screenshot", "wait", "wait-for", "cursor", "move",
         };
         foreach (JsonNode? node in steps)
         {

@@ -8,10 +8,13 @@ public sealed class ActionValidator
 {
     private static readonly HashSet<string> AllowedActions = new(StringComparer.OrdinalIgnoreCase)
     {
-        "click", "dblclick", "rightclick", "mousedown", "mouseup", "move", "hover", "cursor",
-        "drag", "scroll", "type", "key", "keydown", "keyup", "wait",
-        "focus", "launch", "close", "minimize", "maximize", "restore",
-        "window-move", "window-resize", "wait-for",
+        "observe", "click", "move", "drag", "scroll", "type", "key", "launch", "window",
+        "wait-for", "clipboard", "file", "wait",
+        // Legacy action aliases remain accepted for stored memories/older prompts.
+        "dblclick", "rightclick", "mousedown", "mouseup", "hover", "cursor",
+        "keydown", "keyup", "focus", "close", "minimize", "maximize", "restore",
+        "window-move", "window-resize", "paste", "info", "windows", "ocr", "elements",
+        "find-text", "find-element", "analyze", "screenshot",
     };
 
     private static readonly HashSet<string> ForbiddenStepKeys = new(StringComparer.OrdinalIgnoreCase)
@@ -255,6 +258,90 @@ public sealed class ActionValidator
                 }
 
                 break;
+            case "observe":
+                string? mode = (JsonText.GetString(step, "mode") ?? "all").Trim().ToLowerInvariant();
+                if (mode is not ("all" or "windows" or "env"))
+                {
+                    throw new AgentValidationException("observe mode 只能是 all、windows 或 env。");
+                }
+
+                break;
+            case "window":
+                string operation = (JsonText.GetString(step, "operation") ?? "focus")
+                    .Trim().ToLowerInvariant().Replace('_', '-');
+                if (operation is not ("focus" or "close" or "minimize" or "maximize" or "restore" or "move" or "resize"))
+                {
+                    throw new AgentValidationException(
+                        "window 需要 operation：focus/close/minimize/maximize/restore/move/resize。");
+                }
+
+                if (!HasAnyWindowSelector(step))
+                {
+                    throw new AgentValidationException("window 需要 window 对象（process/title/class/hwnd）。");
+                }
+
+                if (operation == "move")
+                {
+                    RequireInt(step, "x");
+                    RequireInt(step, "y");
+                }
+                else if (operation == "resize")
+                {
+                    if (!JsonText.TryGetInt(step["width"], out int width) || width <= 0 ||
+                        !JsonText.TryGetInt(step["height"], out int height) || height <= 0)
+                    {
+                        throw new AgentValidationException("window resize 需要正的 width 和 height。");
+                    }
+                }
+
+                break;
+            case "clipboard":
+                string clipOp = (JsonText.GetString(step, "operation") ?? "get").Trim().ToLowerInvariant();
+                if (clipOp is not ("get" or "clear" or "settext" or "setfiles" or "paste"))
+                {
+                    throw new AgentValidationException(
+                        "clipboard operation 只能是 get/setText/setFiles/clear/paste。");
+                }
+
+                break;
+            case "file":
+                string fileOp = (JsonText.GetString(step, "operation") ?? string.Empty).Trim().ToLowerInvariant();
+                if (fileOp is not ("write" or "mkdir" or "rename" or "delete"))
+                {
+                    throw new AgentValidationException(
+                        "file operation 只能是 write、mkdir、rename 或 delete。");
+                }
+
+                if (string.IsNullOrWhiteSpace(JsonText.GetString(step, "path")))
+                {
+                    throw new AgentValidationException("file 需要 path。");
+                }
+
+                if (fileOp == "rename" && string.IsNullOrWhiteSpace(JsonText.GetString(step, "to")))
+                {
+                    throw new AgentValidationException("file rename 需要 to。");
+                }
+
+                if (fileOp == "write")
+                {
+                    string writeMode = (JsonText.GetString(step, "mode") ?? "create").Trim().ToLowerInvariant();
+                    if (writeMode is not ("create" or "overwrite" or "append"))
+                    {
+                        throw new AgentValidationException("file write mode 只能是 create、overwrite 或 append。");
+                    }
+                }
+
+                break;
+            case "wait-for":
+                if (!HasAnyWindowSelector(step) &&
+                    string.IsNullOrWhiteSpace(JsonText.GetString(step, "text")) &&
+                    string.IsNullOrWhiteSpace(JsonText.GetString(step, "element")) &&
+                    string.IsNullOrWhiteSpace(JsonText.GetString(step, "elementLabel")))
+                {
+                    throw new AgentValidationException("wait-for 需要 window、text 或 element。");
+                }
+
+                break;
             case "window-move":
                 RequireInt(step, "x");
                 RequireInt(step, "y");
@@ -272,11 +359,7 @@ public sealed class ActionValidator
             case "minimize":
             case "maximize":
             case "restore":
-            case "wait-for":
-                if (!HasAnyWindowSelector(step) &&
-                    !(action == "wait-for" &&
-                      (!string.IsNullOrWhiteSpace(JsonText.GetString(step, "text")) ||
-                       !string.IsNullOrWhiteSpace(JsonText.GetString(step, "elementLabel")))))
+                if (!HasAnyWindowSelector(step))
                 {
                     throw new AgentValidationException($"{action} 需要 process/title/class/hwnd 指定窗口。");
                 }
@@ -351,6 +434,15 @@ public sealed class ActionValidator
 
     private static bool HasAnyWindowSelector(JsonObject step)
     {
+        if (step["window"] is JsonObject window)
+        {
+            return !string.IsNullOrWhiteSpace(JsonText.GetString(window, "process")) ||
+                   !string.IsNullOrWhiteSpace(JsonText.GetString(window, "title")) ||
+                   !string.IsNullOrWhiteSpace(JsonText.GetString(window, "class")) ||
+                   !string.IsNullOrWhiteSpace(JsonText.GetString(window, "className")) ||
+                   window.ContainsKey("hwnd");
+        }
+
         return !string.IsNullOrWhiteSpace(JsonText.GetString(step, "process")) ||
                !string.IsNullOrWhiteSpace(JsonText.GetString(step, "title")) ||
                !string.IsNullOrWhiteSpace(JsonText.GetString(step, "class")) ||

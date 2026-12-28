@@ -1,59 +1,21 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/linimbus/Lingo/docs/gui-chain.schema.json",
-  "title": "lingo-cli Unified Action Chain",
+  "title": "Lingo Compact Action Chain",
   "type": "object",
   "required": ["steps"],
   "properties": {
-    "dataDir": { "type": "string", "description": "Override application data directory (settings, models, default cache)." },
-    "dryRun": { "type": "boolean", "default": false, "description": "Validate and return step plans without executing capture/OCR/detection/input." },
-    "output": { "type": "string", "description": "Write final JSON result to this file instead of stdout." },
-    "compact": { "type": "boolean", "default": false, "description": "Emit compact JSON." },
-    "stopOnError": {
-      "type": "boolean",
-      "default": true,
-      "description": "Stop the chain immediately when a step fails; false continues remaining steps."
-    },
-    "delayBetweenMs": {
-      "$ref": "#/$defs/delay",
-      "description": "Default delay between steps; integer milliseconds or randomized {min,max} range."
-    },
-    "defaultDelayMs": {
-      "$ref": "#/$defs/delay",
-      "description": "Alias of delayBetweenMs."
-    },
-    "timeoutMs": { "type": "integer", "minimum": 1, "maximum": 3600000, "description": "Whole-chain timeout in milliseconds." },
-    "allowActions": {
-      "oneOf": [
-        { "type": "string" },
-        { "type": "array", "items": { "type": "string" } }
-      ],
-      "description": "Action allow-list (array or comma-separated string)."
-    },
-    "denyActions": {
-      "oneOf": [
-        { "type": "string" },
-        { "type": "array", "items": { "type": "string" } }
-      ],
-      "description": "Action deny-list (array or comma-separated string)."
-    },
-    "blockDangerousKeys": { "type": "boolean", "default": false },
-    "language": { "type": "string", "description": "Default OCR language for all steps." },
-    "languageTag": { "type": "string", "description": "Alias of language." },
-    "model": { "type": "string", "description": "Default element model path for all steps." },
-    "cacheDir": { "type": "string", "description": "Default element/OCR cache root directory." },
-    "noCache": { "type": "boolean", "default": false, "description": "Disable element and OCR caches for all steps." },
-    "backend": { "type": "string", "enum": ["auto", "cpu", "directml"] },
-    "inputSize": { "type": "integer", "minimum": 320, "maximum": 1280 },
-    "confidence": { "type": "number", "minimum": 0.01, "maximum": 0.99 },
-    "iou": { "type": "number", "minimum": 0.05, "maximum": 0.95 },
-    "maxDetections": { "type": "integer", "minimum": 1, "maximum": 300 },
     "steps": {
       "type": "array",
       "minItems": 1,
       "maxItems": 1000,
       "items": { "$ref": "#/$defs/step" }
-    }
+    },
+    "vision": { "$ref": "#/$defs/vision", "description": "Default vision/OCR/detection options for all steps." },
+    "window": { "$ref": "#/$defs/window", "description": "Default window selector for all steps." },
+    "delayMs": { "$ref": "#/$defs/delay", "description": "Default delay between steps." },
+    "stopOnError": { "type": "boolean", "default": true },
+    "timeoutMs": { "type": "integer", "minimum": 1, "maximum": 3600000 }
   },
   "additionalProperties": false,
   "$defs": {
@@ -88,30 +50,45 @@
           },
           "additionalProperties": false
         },
-        {
-          "type": "array",
-          "prefixItems": [{ "type": "integer" }, { "type": "integer" }],
-          "minItems": 2,
-          "maxItems": 2
-        },
+        { "type": "array", "prefixItems": [{ "type": "integer" }, { "type": "integer" }], "minItems": 2, "maxItems": 2 },
         { "type": "string", "pattern": "^\\s*-?\\d+\\s*,\\s*-?\\d+\\s*$" }
       ]
     },
     "region": {
-      "oneOf": [
-        {
-          "type": "object",
-          "required": ["x", "y", "width", "height"],
-          "properties": {
-            "x": { "type": "integer", "minimum": 0 },
-            "y": { "type": "integer", "minimum": 0 },
-            "width": { "type": "integer", "minimum": 1 },
-            "height": { "type": "integer", "minimum": 1 }
-          },
-          "additionalProperties": false
-        },
-        { "type": "string" }
-      ]
+      "type": "object",
+      "required": ["x", "y", "width", "height"],
+      "properties": {
+        "x": { "type": "integer", "minimum": 0 },
+        "y": { "type": "integer", "minimum": 0 },
+        "width": { "type": "integer", "minimum": 1 },
+        "height": { "type": "integer", "minimum": 1 }
+      },
+      "additionalProperties": false
+    },
+    "vision": {
+      "type": "object",
+      "properties": {
+        "language": { "type": "string", "description": "OCR language tag, e.g. zh-CN or en-US." },
+        "model": { "type": "string", "description": "ONNX element model path." },
+        "backend": { "type": "string", "enum": ["auto", "cpu", "directml"] },
+        "inputSize": { "type": "integer", "minimum": 320, "maximum": 1280 },
+        "confidence": { "type": "number", "minimum": 0.01, "maximum": 0.99 },
+        "iou": { "type": "number", "minimum": 0.05, "maximum": 0.95 },
+        "maxDetections": { "type": "integer", "minimum": 1, "maximum": 300 },
+        "cache": { "type": "boolean", "default": true, "description": "false disables OCR and element memory/disk cache." },
+        "cacheDir": { "type": "string" }
+      },
+      "additionalProperties": false
+    },
+    "window": {
+      "type": "object",
+      "properties": {
+        "process": { "type": "string" },
+        "title": { "type": "string" },
+        "class": { "type": "string" },
+        "hwnd": { "$ref": "#/$defs/hwnd" }
+      },
+      "additionalProperties": false
     },
     "step": {
       "type": "object",
@@ -119,137 +96,55 @@
       "properties": {
         "action": {
           "type": "string",
-          "enum": [
-            "windows",
-            "focus",
-            "launch",
-            "close",
-            "minimize",
-            "maximize",
-            "restore",
-            "window-move",
-            "window-resize",
-            "cursor",
-            "move",
-            "hover",
-            "click",
-            "dblclick",
-            "rightclick",
-            "mousedown",
-            "mouseup",
-            "drag",
-            "scroll",
-            "type",
-            "key",
-            "keydown",
-            "keyup",
-            "clipboard",
-            "paste",
-            "wait",
-            "wait-for",
-            "screenshot",
-            "ocr",
-            "find-text",
-            "elements",
-            "find-element",
-            "analyze",
-            "info"
-          ]
+          "enum": ["observe", "click", "move", "drag", "scroll", "type", "key", "launch", "window", "wait-for", "clipboard", "wait", "file"]
         },
-        "dryRun": { "type": "boolean" },
-        "delayBeforeMs": { "$ref": "#/$defs/delay" },
-        "delayAfterMs": { "$ref": "#/$defs/delay" },
-        "delayMs": { "$ref": "#/$defs/delay" },
-        "expectProcess": { "type": "string" },
-        "expectTitle": { "type": "string" },
-        "expectClass": { "type": "string" },
-        "expectHwnd": { "$ref": "#/$defs/hwnd" },
-        "process": { "type": "string" },
-        "title": { "type": "string" },
-        "class": { "type": "string" },
-        "className": { "type": "string" },
-        "hwnd": { "$ref": "#/$defs/hwnd" },
-        "all": { "type": "boolean" },
-        "includeAll": { "type": "boolean" },
-        "timeout": { "type": "integer", "minimum": 0, "maximum": 600000 },
-        "poll": { "type": "integer", "minimum": 10, "maximum": 10000 },
-        "target": { "type": "string" },
-        "args": { "oneOf": [{ "type": "string" }, { "type": "array", "items": { "type": "string" } }] },
-        "cwd": { "type": "string" },
-        "waitProcess": { "type": "string" },
-        "waitTitle": { "type": "string" },
-        "focus": { "type": "boolean", "description": "Launch action: focus the matched wait window automatically (default true)." },
+        "vision": { "$ref": "#/$defs/vision" },
+        "window": { "$ref": "#/$defs/window" },
+        "screen": { "oneOf": [{ "type": "string" }, { "type": "integer", "minimum": 0 }] },
+        "region": { "$ref": "#/$defs/region" },
+        "image": { "type": "string" },
+        "fullscreen": { "type": "boolean" },
+        "windowCapture": { "type": "string", "enum": ["screen", "print"] },
+        "savePath": { "type": "string" },
+        "mode": { "type": "string", "enum": ["all", "windows", "env", "create", "overwrite", "append"] },
+        "query": { "type": "string" },
         "x": { "type": "integer" },
         "y": { "type": "integer" },
         "width": { "type": "integer", "minimum": 1 },
         "height": { "type": "integer", "minimum": 1 },
-        "durationMs": { "type": "integer", "minimum": 0, "maximum": 60000 },
         "button": { "type": "string", "enum": ["left", "right", "middle"] },
         "count": { "type": "integer", "minimum": 1, "maximum": 20 },
-        "modifiers": {
-          "oneOf": [
-            { "type": "string" },
-            { "type": "array", "items": { "type": "string" } }
-          ]
-        },
+        "modifiers": { "oneOf": [{ "type": "string" }, { "type": "array", "items": { "type": "string" } }] },
         "holdMs": { "type": "integer", "minimum": 0, "maximum": 5000 },
+        "durationMs": { "type": "integer", "minimum": 0, "maximum": 60000 },
         "from": { "$ref": "#/$defs/point" },
-        "to": { "$ref": "#/$defs/point" },
-        "x1": { "type": "integer" },
-        "y1": { "type": "integer" },
-        "x2": { "type": "integer" },
-        "y2": { "type": "integer" },
+        "to": { "oneOf": [{ "$ref": "#/$defs/point" }, { "type": "string" }] },
         "delta": { "type": "integer", "minimum": -100, "maximum": 100 },
         "horizontal": { "type": "boolean" },
         "text": { "type": "string" },
-        "textFile": { "type": "string" },
-        "file": { "type": "string" },
-        "base64": { "type": "string" },
-        "intervalMs": { "type": "integer", "minimum": 0, "maximum": 2000 },
+        "submit": { "type": "string", "description": "Optional key combination sent after type, e.g. Enter." },
         "keys": { "type": "string" },
         "repeat": { "type": "integer", "minimum": 1, "maximum": 50 },
+        "target": { "type": "string" },
+        "args": { "oneOf": [{ "type": "string" }, { "type": "array", "items": { "type": "string" } }] },
+        "cwd": { "type": "string" },
+        "wait": { "$ref": "#/$defs/window" },
+        "focus": { "type": "boolean" },
         "operation": { "type": "string" },
-        "clear": { "type": "boolean" },
-        "setText": { "type": "string" },
-        "setFile": { "type": "string" },
-        "setFiles": { "type": "array", "items": { "type": "string" } },
-        "files": { "type": "array", "items": { "type": "string" } },
-        "ms": { "type": "integer", "minimum": 0, "maximum": 120000 },
-        "elementLabel": { "type": "string" },
+        "path": { "type": "string" },
+        "content": { "type": "string" },
+        "parents": { "type": "boolean" },
+        "overwrite": { "type": "boolean" },
+        "recursive": { "type": "boolean" },
+        "encoding": { "type": "string", "enum": ["utf-8", "utf-8-bom", "utf-16le", "utf-16be", "ascii"] },
+        "element": { "type": "string" },
         "gone": { "type": "boolean" },
-        "savePath": { "type": "string" },
-        "saveImage": { "type": "string" },
-        "windowCapture": { "type": "string", "enum": ["screen", "print"] },
-        "window-capture": { "type": "string", "enum": ["screen", "print"] },
-        "fullscreen": { "type": "boolean" },
-        "image": { "type": "string" },
-        "imagePath": { "type": "string" },
-        "ocr": { "type": "boolean" },
-        "elements": { "type": "boolean" },
-        "query": { "type": "string" },
-        "matchMode": { "type": "string", "enum": ["contains", "exact", "regex"] },
-        "match-mode": { "type": "string", "enum": ["contains", "exact", "regex"] },
-        "ignoreCase": { "type": "boolean" },
-        "maxResults": { "type": "integer", "minimum": 1, "maximum": 500 },
-        "fusion": { "type": "boolean" },
-        "noFusion": { "type": "boolean" },
-        "noCache": { "type": "boolean" },
-        "cacheDir": { "type": "string" },
-        "label": { "type": "string" },
-        "type": { "type": "string" },
-        "elementType": { "type": "string" },
-        "screen": { "oneOf": [{ "type": "string" }, { "type": "integer", "minimum": 0 }] },
-        "region": { "$ref": "#/$defs/region" },
-        "language": { "type": "string" },
-        "languageTag": { "type": "string" },
-        "model": { "type": "string" },
-        "backend": { "type": "string", "enum": ["auto", "cpu", "directml"] },
-        "inputSize": { "type": "integer", "minimum": 320, "maximum": 1280 },
-        "confidence": { "type": "number", "minimum": 0.01, "maximum": 0.99 },
-        "iou": { "type": "number", "minimum": 0.05, "maximum": 0.95 },
-        "maxDetections": { "type": "integer", "minimum": 1, "maximum": 300 }
+        "timeout": { "type": "integer", "minimum": 0, "maximum": 600000 },
+        "poll": { "type": "integer", "minimum": 10, "maximum": 10000 },
+        "files": { "type": "array", "items": { "type": "string" } },
+        "ms": { "type": "integer", "minimum": 0, "maximum": 120000 }
       },
-      "additionalProperties": true
+      "additionalProperties": false
     }
   }
 }

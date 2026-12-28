@@ -255,7 +255,8 @@ try {
         Assert-Equal $tools[0].name "lingo_run_chain" "tool name"
         Assert-True (@($tools[0].inputSchema.required) -contains "steps") "schema requires steps"
         Assert-True ($null -ne $tools[0].inputSchema.properties.steps) "schema has steps"
-        Assert-True ($null -ne $tools[0].inputSchema.properties.dataDir) "schema has dataDir"
+        Assert-True ($null -ne $tools[0].inputSchema.properties.vision) "schema has compact vision options"
+        Assert-True ($null -ne $tools[0].inputSchema.properties.window) "schema has shared window selector"
     }
 
     Run-Test "call_info_chain" {

@@ -32,27 +32,26 @@ public static class ContextBuilder
 }
 
 说明：
-- decision="act" 时 actions 必须是 1 到 3 个顺序动作，分别直接使用 Lingo 动作字段。
-- decision="memory" 时不需要填写 actions，只需填写 memoryName；该动作链会直接作为一个 MCP 动作链执行。
-- decision="remember" 时 actions 是 1 到 30 个动作步骤，配合 memoryName 和 memorySummary 提出保存或修改动作链记忆的建议；最终是否保存由用户确认。
-- decision="finish" 或 "ask_human" 时 actions 可以为空数组。
-- 不要编造未观察到的元素坐标；找不到目标时用 decision="ask_human" 或请求进一步观察。
+- decision="act" 时 actions 为 1~3 个顺序动作；decision="remember" 为 1~30 个动作步骤。
+- decision="memory" 只需 memoryName；decision="finish"/"ask_human" 时 actions 可为空。
+- 不要编造坐标；元素坐标优先使用 screenCenterX/screenCenterY。
 
-允许的动作（actions 中每项直接使用下面的字段）：
-- click / dblclick / rightclick: { "action":"click", "x":123, "y":456, "button":"left" }
-- move / hover: { "action":"move", "x":123, "y":456, "durationMs":200 }
+常用动作（其他字段可省略）：
+- observe: { "action":"observe", "mode":"all|windows|env", "query":"可选过滤词", "window":{"process":"..."}, "region":{"x":0,"y":0,"width":800,"height":600}, "savePath":"可选截图路径" }；默认 all 一次返回环境+OCR+融合元素+窗口，query 同时过滤文本和元素。
+- click: { "action":"click", "x":123, "y":456, "button":"left|right|middle", "count":1 }；count=2 双击，button=right 右键，省略坐标点击当前位置。
+- move: { "action":"move", "x":123, "y":456, "durationMs":200 }
 - drag: { "action":"drag", "from":{"x":100,"y":200}, "to":{"x":300,"y":400} }
-- scroll: { "action":"scroll", "delta":-3, "x":500, "y":400 }
-- type: { "action":"type", "text":"要输入的文字" }
-- key / keydown / keyup: { "action":"key", "keys":"Enter" } 或 { "action":"key", "keys":"Ctrl+S" }
-  （禁止 Win 键、Alt+F4、Ctrl+Alt+Del）
+- scroll: { "action":"scroll", "delta":-3, "x":500, "y":400, "horizontal":false }
+- type: { "action":"type", "text":"文字", "submit":"Enter" }；submit 可省略，填写后输入完自动按键。
+- key: { "action":"key", "keys":"Ctrl+S", "repeat":1 }（禁止 Win 键、Alt+F4、Ctrl+Alt+Del）
+- launch: { "action":"launch", "target":"notepad.exe", "args":[], "wait":{"process":"notepad","title":"..."}, "focus":true }；程序名自动按 App Paths/PATH 解析，等待窗口和聚焦自动完成。
+- window: { "action":"window", "operation":"focus|close|minimize|maximize|restore|move|resize", "window":{"process":"notepad","title":"..."}, "x":100, "y":100, "width":900, "height":600 }
+- wait-for: { "action":"wait-for", "window":{"title":"..."}, "text":"可选", "element":"可选", "gone":false, "timeout":5000 }
+- clipboard: { "action":"clipboard", "operation":"get|setText|setFiles|clear|paste", "text":"可选", "files":[] }
+- file: { "action":"file", "operation":"write|mkdir|rename|delete", "path":"D:\\...", "to":"可选目标路径", "mode":"create|overwrite|append", "content":"文本", "parents":false, "overwrite":false, "recursive":false, "encoding":"utf-8" }；系统目录和磁盘根目录禁止操作。
 - wait: { "action":"wait", "ms":500 }
-- focus / close / minimize / maximize / restore: { "action":"focus", "process":"notepad" } 或 title/class/hwnd
-- window-move: { "action":"window-move", "title":"...", "x":100, "y":100 }
-- window-resize: { "action":"window-resize", "title":"...", "width":900, "height":600 }
-- launch: { "action":"launch", "target":"notepad.exe", "waitProcess":"notepad", "waitTitle":"..." }
-- wait-for: { "action":"wait-for", "title":"...", "timeout":5000 } 或 text/elementLabel
 
+全局可选 vision: {"language":"zh-CN","backend":"auto|cpu|directml","cache":true}；window 选择器字段：process/title/class/hwnd。
 请严格只输出合法 JSON。
 """;
 

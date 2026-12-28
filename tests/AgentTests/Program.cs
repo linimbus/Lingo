@@ -450,6 +450,18 @@ try
         AgentDecision memory = validator.ParseAndValidate(
             "{\"decision\":\"memory\",\"memoryName\":\"读取当前环境信息\"}", screen);
         Assert(memory.MemoryName == "读取当前环境信息", "memory decision failed");
+
+        AgentDecision compact = validator.ParseAndValidate(
+            "{\"decision\":\"act\",\"actions\":[{\"action\":\"observe\",\"mode\":\"all\",\"query\":\"保存\"},{\"action\":\"window\",\"operation\":\"move\",\"window\":{\"process\":\"notepad\"},\"x\":10,\"y\":20},{\"action\":\"type\",\"text\":\"hello\",\"submit\":\"Enter\"}]}",
+            screen);
+        Assert(compact.Actions.Count == 3 && compact.Actions[0]["action"]!.GetValue<string>() == "observe",
+            "compact actions should be accepted");
+
+        AgentDecision fileWrite = validator.ParseAndValidate(
+            "{\"decision\":\"act\",\"actions\":[{\"action\":\"file\",\"operation\":\"write\",\"path\":\"D:\\\\work\\\\a.txt\",\"mode\":\"create\",\"content\":\"hello\"}]}",
+            screen);
+        Assert(fileWrite.Actions.Count == 1 && fileWrite.Actions[0]["action"]!.GetValue<string>() == "file",
+            "file action should be accepted");
     });
 
     Test("sensitive_action_policy", () =>
@@ -463,6 +475,17 @@ try
         var safeDecision = new AgentDecision { Decision = "act", Thought = "点击保存" };
         Assert(SensitiveActionPolicy.Detect(safeDecision, "{\"steps\":[{\"action\":\"click\",\"x\":1,\"y\":1}]}") is null,
             "safe action should not trigger");
+
+        var fileDecision = new AgentDecision { Decision = "act" };
+        Assert(SensitiveActionPolicy.Detect(fileDecision,
+                   "{\"steps\":[{\"action\":\"file\",\"operation\":\"delete\",\"path\":\"D:\\\\a.txt\"}]}") is not null,
+            "file delete should require confirmation");
+        Assert(SensitiveActionPolicy.Detect(fileDecision,
+                   "{\"steps\":[{\"action\":\"file\",\"operation\":\"write\",\"mode\":\"overwrite\",\"path\":\"D:\\\\a.txt\",\"content\":\"x\"}]}") is not null,
+            "file overwrite should require confirmation");
+        Assert(SensitiveActionPolicy.Detect(fileDecision,
+                   "{\"steps\":[{\"action\":\"file\",\"operation\":\"write\",\"mode\":\"create\",\"path\":\"D:\\\\a.txt\",\"content\":\"x\"}]}") is null,
+            "file create should not require confirmation");
     });
 
     Test("verification_service_semantic_checks", () =>

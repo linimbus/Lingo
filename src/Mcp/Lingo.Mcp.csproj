@@ -10,7 +10,7 @@
     <LangVersion>latest</LangVersion>
     <AssemblyName>lingo-mcp</AssemblyName>
     <RootNamespace>LingoMcp</RootNamespace>
-    <Version>1.3.3</Version>
+    <Version>1.3.5</Version>
     <Product>Lingo MCP</Product>
     <AssemblyTitle>Lingo MCP</AssemblyTitle>
     <Company>LingoControl</Company>

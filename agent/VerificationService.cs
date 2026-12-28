@@ -12,7 +12,7 @@ public static class VerificationService
 
     private static readonly HashSet<string> ReadOnlyActions = new(StringComparer.OrdinalIgnoreCase)
     {
-        "info", "windows", "ocr", "elements", "find-text", "find-element", "analyze",
+        "observe", "info", "windows", "ocr", "elements", "find-text", "find-element", "analyze",
         "screenshot", "wait", "wait-for", "cursor",
     };
 

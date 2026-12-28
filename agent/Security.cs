@@ -282,6 +282,60 @@ public static class SensitiveActionPolicy
             return "包含关闭窗口动作 close";
         }
 
+        string? fileRisk = DetectSensitiveFileAction(chainJson);
+        if (fileRisk is not null)
+        {
+            return fileRisk;
+        }
+
+        return null;
+    }
+
+    private static string? DetectSensitiveFileAction(string chainJson)
+    {
+        try
+        {
+            if (System.Text.Json.Nodes.JsonNode.Parse(chainJson)?["steps"] is not
+                System.Text.Json.Nodes.JsonArray steps)
+            {
+                return null;
+            }
+
+            foreach (System.Text.Json.Nodes.JsonNode? node in steps)
+            {
+                if (node is not System.Text.Json.Nodes.JsonObject step ||
+                    !string.Equals(step["action"]?.GetValue<string>(), "file", StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+
+                string operation = (step["operation"]?.GetValue<string>() ?? string.Empty)
+                    .Trim().ToLowerInvariant();
+                if (operation == "delete")
+                {
+                    return "包含删除文件/目录动作 file.delete";
+                }
+
+                if (operation == "rename")
+                {
+                    return "包含重命名/移动文件动作 file.rename";
+                }
+
+                if (operation == "write")
+                {
+                    string mode = (step["mode"]?.GetValue<string>() ?? "create").Trim().ToLowerInvariant();
+                    if (mode is "overwrite" or "append")
+                    {
+                        return $"包含修改文件动作 file.write({mode})";
+                    }
+                }
+            }
+        }
+        catch
+        {
+            // ignore parse failures (validator handles malformed JSON separately)
+        }
+
         return null;
     }
 

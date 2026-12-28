@@ -98,37 +98,27 @@ lingo-cli --version
 
 输出 JSON 包含 `ok`、`action:"chain"`、`dryRun`、`stepCount`、`completed`、`failed`、`stoppedEarly`、`cancelled`、`timedOut`、`elapsedMs`、`steps[]`；每步包含 `index`、`action`、`ok`、`dryRun`、实际延迟、`elapsedMs` 与动作结果，失败时包含 `error`。退出码：`0` 成功，`1` 执行/文件/模型/OCR 错误，`2` JSON 用法错误。
 
-## 动作列表
+## 动作列表（精简接口）
+
+模型/文档默认使用以下 12 个高层动作；旧动作名和旧字段仍由解析层兼容，但不再作为推荐接口。
 
 | action | 字段 |
 | --- | --- |
-| `windows` | `process`、`title`、`class`/`className`、`all`/`includeAll` |
-| `focus` | 窗口选择器、`timeout`、`poll` |
-| `launch` | `target`（支持 `winword.exe` 等程序名，按 App Paths/PATH/Windows 目录解析，也支持完整路径）、`args`、`cwd`、`waitProcess`、`waitTitle`、`focus`（默认 `true`，等待到窗口后自动前台聚焦）、`timeout`、`poll` |
-| `close` / `minimize` / `maximize` / `restore` | 窗口选择器、`timeout`、`poll` |
-| `window-move` / `window-resize` | 窗口选择器、`x`/`y` 或 `width`/`height` |
-| `cursor` / `move` / `hover` | `x`、`y`、`durationMs`（`cursor` 可省略坐标获取当前位置） |
-| `click` / `dblclick` / `rightclick` | `x`、`y`、`button`、`count`、`modifiers`、`holdMs` |
-| `mousedown` / `mouseup` | 可选 `x`、`y`、`button` |
-| `drag` | `from`/`to` 或 `x1`/`y1`/`x2`/`y2`、`button`、`modifiers`、`durationMs`、`holdMs` |
+| `observe` | `mode`: `all`/`windows`/`env`（默认 `all`，OCR 与元素融合识别）；`query` 同时过滤文本与元素；`window`/`screen`/`region`/`image`/`savePath` |
+| `click` | `x`、`y`、`button`、`count`、`modifiers`、`holdMs`（`count:2` 双击，`button:"right"` 右键） |
+| `move` | `x`、`y`、`durationMs`（带 durationMs 为悬停） |
+| `drag` | `from`/`to`、`button`、`modifiers`、`durationMs`、`holdMs` |
 | `scroll` | `delta`、`horizontal`、可选 `x`/`y` |
-| `type` | `text` / `textFile`（或 `file`） / `base64`、`intervalMs` |
-| `key` / `keydown` / `keyup` | `keys`、`repeat`、`holdMs` |
-| `clipboard` | `operation`（`get`/`clear`/`setText`/`setFiles`）、`clear`、`setText`/`text`/`textFile`/`base64`、`setFile`、`setFiles` |
-| `paste` | 可选 `text`/`textFile`/`file`/`base64` 或 `files` 数组；默认直接发送 Ctrl+V |
+| `type` | `text`、可选 `submit`（如 `Enter`） |
+| `key` | `keys`、`repeat`、`holdMs` |
+| `launch` | `target`（支持 `winword.exe` 等程序名，按 App Paths/PATH/Windows 目录解析）、`args`、`cwd`、`wait`、`focus`、`timeout` |
+| `window` | `operation`: `focus`/`close`/`minimize`/`maximize`/`restore`/`move`/`resize`；`window`；`x`/`y`/`width`/`height` |
+| `wait-for` | `window` 或 `text`/`element`、`gone`、`timeout`、`poll` |
+| `clipboard` | `operation`: `get`/`setText`/`setFiles`/`clear`/`paste`；`text`/`files` |
 | `wait` | `ms` |
-| `wait-for` | 窗口选择器或 `text` / `elementLabel`、`gone`、`timeout`、`poll`、`screen`、`region`、`language`、`model`、`backend`、`inputSize`、`confidence`、`iou`、`maxDetections` |
-| `screenshot` | `screen`、`region`、`fullscreen`、窗口选择器、`windowCapture`（`screen`/`print`）、`savePath`/`saveImage` |
-| `ocr` | `image`（本地图片）或 `screen`/`region`/窗口选择器、`language`、`savePath`、`noCache` |
-| `find-text` | `query`、`matchMode`（`contains`/`exact`/`regex`）、`ignoreCase`、`maxResults`、`language`、`image`/`screen`/`region`/窗口选择器、`savePath`、`noCache` |
-| `elements` | 可选过滤 `label`/`text`/`type`、`fusion`/`noFusion`、`image`/`screen`/`region`/窗口选择器、`model`、`backend`、`inputSize`、`confidence`、`iou`、`maxDetections`、`savePath`、`noCache` |
-| `find-element` | 至少一个 `label`/`text`/`type`，其余字段同 `elements` |
-| `analyze` | 综合识别：`image` 或 `screen`/`region`/窗口选择器、`ocr`/`elements`/`fusion`/`noFusion`，其余同 OCR/元素检测；默认返回 OCR + 融合元素 |
-| `info` | 返回版本、OCR 语言、显示器、虚拟桌面、模型与缓存状态 |
+| `file` | `operation`: `write`/`mkdir`/`rename`/`delete`；`path`、`to`、`content`、`mode`: `create`/`overwrite`/`append`、`encoding`、`parents`、`overwrite`、`recursive` |
 
-窗口选择器字段：`process`、`title`、`class`/`className`、`hwnd`（十进制或 `0x` 十六进制）。
-
-视觉类动作（`screenshot`/`ocr`/`find-text`/`elements`/`find-element`/`analyze`）指定窗口选择器时截取该窗口，否则截取 `screen`（默认 `primary`）及可选 `region`；`ocr`/`find-text`/`elements`/`find-element`/`analyze` 支持 `image` 分析本地图片。返回的 OCR/元素坐标包含 `originX`/`originY`（截屏原点）以及 `screenX`/`screenY`/`screenCenterX`/`screenCenterY`，可直接作为 `click`/`move` 的屏幕坐标使用。`screenshot` 仅用于截取屏幕/窗口，不支持 `image`。
+顶层推荐字段：`steps`、`vision`、`window`、`delayMs`、`stopOnError`、`timeoutMs`。评分/缓存/后端等视觉配置统一放在 `vision`；窗口选择器统一为 `window: { process, title, class, hwnd }`。完整 Schema 见 `docs/gui-chain.schema.json`，使用说明见 `src/SKILL.md`。
 
 ## 典型动作链示例
 
@@ -244,22 +234,22 @@ Models/
 
 ## 部署步骤
 
-以下以发布包 `1.3.3`、部署目录 `D:\LingoCLI` 为例：
+以下以发布包 `1.3.5`、部署目录 `D:\LingoCLI` 为例：
 
 1. 从 GitHub Release 下载 `lingo-cli-<版本>.zip` 和 `lingo-models-<版本>.zip`。
 2. 解压 CLI zip。CLI zip 内包含一个顶层目录 `lingo-cli-<版本>\`，确保最终的 `lingo-cli.exe`、`SKILL.md` 等文件位于部署目录中：
 
 ```powershell
 New-Item -ItemType Directory -Force D:\LingoCLI | Out-Null
-Expand-Archive .\lingo-cli-1.3.3.zip -DestinationPath D:\LingoCLI -Force
-Move-Item D:\LingoCLI\lingo-cli-1.3.3\* D:\LingoCLI -Force
-Remove-Item D:\LingoCLI\lingo-cli-1.3.3 -Recurse -Force
+Expand-Archive .\lingo-cli-1.3.5.zip -DestinationPath D:\LingoCLI -Force
+Move-Item D:\LingoCLI\lingo-cli-1.3.5\* D:\LingoCLI -Force
+Remove-Item D:\LingoCLI\lingo-cli-1.3.5 -Recurse -Force
 ```
 
 3. 将模型包解压到 `SKILL.md`（以及 `lingo-cli.exe`）所在的目录。模型包内自带 `Models\` 顶层目录，解压后应得到 `Models\icon_detect_v3.onnx`：
 
 ```powershell
-Expand-Archive .\lingo-models-1.3.3.zip -DestinationPath D:\LingoCLI -Force
+Expand-Archive .\lingo-models-1.3.5.zip -DestinationPath D:\LingoCLI -Force
 ```
 
 4. 验证部署环境与模型状态：
@@ -478,7 +468,7 @@ GET  http://127.0.0.1:8765/health
   "result": {
     "protocolVersion": "2025-03-26",
     "capabilities": { "tools": { "listChanged": false } },
-    "serverInfo": { "name": "lingo-mcp", "version": "1.3.3" },
+    "serverInfo": { "name": "lingo-mcp", "version": "1.3.5" },
     "instructions": "lingo-mcp runs Windows local visual GUI automation action chains. Call lingo_run_chain with the same JSON object accepted by lingo-cli (steps is required). ..."
   }
 }

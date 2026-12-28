@@ -273,7 +273,7 @@ public sealed class McpClient
                 ["clientInfo"] = new JsonObject
                 {
                     ["name"] = "lingo-agent",
-                    ["version"] = "1.3.3",
+                    ["version"] = "1.3.5",
                 },
             };
             for (int attempt = 0; attempt < 2; attempt++)

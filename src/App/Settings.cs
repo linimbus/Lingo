@@ -49,6 +49,9 @@ public sealed class AppSettings
     /// <summary>Default OCR language tag used when a command omits language; empty/auto = system profile.</summary>
     public string OcrDefaultLanguage { get; set; } = string.Empty;
 
+    /// <summary>Optional allow-list of directories for the file action. Empty means user directories excluding protected system paths.</summary>
+    public List<string> FileRoots { get; set; } = new();
+
     public AppSettings Clone()
     {
         return (AppSettings)MemberwiseClone();
