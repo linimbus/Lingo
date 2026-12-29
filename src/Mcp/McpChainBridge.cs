@@ -1,4 +1,5 @@
 using LingoCli;
+using LingoControl.App;
 using LingoControl.Core;
 
 namespace LingoMcp;
@@ -29,6 +30,29 @@ public sealed class McpChainBridge : IDisposable
         {
             _gate.Release();
         }
+    }
+
+    /// <summary>
+    /// Background preload for the MCP service: pre-creates the fixed-shape DirectML OCR
+    /// sessions so the first user request does not pay the model compile cold start.
+    /// </summary>
+    public async Task WarmupAsync(CancellationToken cancellationToken = default)
+    {
+        McpSettings snapshot;
+        AppSettings cli;
+        await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            snapshot = _settings.Clone();
+            McpSettingsStore.ConfigureDataDirectory(snapshot);
+            cli = McpSettingsStore.BuildEffectiveCliSettings(snapshot);
+        }
+        finally
+        {
+            _gate.Release();
+        }
+
+        await OcrService.WarmupAsync(cli, cancellationToken).ConfigureAwait(false);
     }
 
     public async Task<ChainJsonResult> RunAsync(string jsonText, CancellationToken cancellationToken = default)

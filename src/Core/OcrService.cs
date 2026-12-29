@@ -1,9 +1,6 @@
+using System.Buffers;
 using System.Diagnostics;
-using System.Drawing;
-using System.Drawing.Drawing2D;
-using System.Drawing.Imaging;
 using System.Globalization;
-using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -379,7 +376,7 @@ public static class OcrService
 
     // Detection tiling and DBNet parameters (RapidOCR PP-OCRv5/v6 defaults).
     private const int TileMaxWidth = 1920;
-    private const int TileMaxHeight = 1200;
+    private const int TileMaxHeight = 1216;
     private const int TileOverlapSourcePixels = 160;
     private const int DetLimitSideLen = 736;
     private const float DetThresh = 0.3f;
@@ -387,17 +384,29 @@ public static class OcrService
     private const float DetUnclipRatio = 1.6f;
     private const int DetMinSize = 3;
     private const int DetMaxCandidates = 1000;
+    private const double DetBucketMaxPaddingRatio = 1.20;
+
+    // Fixed detector input canvases (all dimensions multiple of 32). Padding preserves the
+    // exact source scale so accuracy is unchanged while DirectML only compiles a few shapes.
+    private static readonly (int Width, int Height)[] DetShapeBuckets =
+    {
+        (1024, 736),
+        (1920, 736),
+        (1280, 800),
+        (1408, 800),
+        (1920, 1216),
+        (800, 1280),
+        (1088, 1920),
+    };
 
     // Recognition parameters.
-    private const int ClsImageHeight = 48;
-    private const int ClsImageWidth = 192;
-    private const float ClsThresh = 0.9f;
     private const int RecImageHeight = 48;
     private const int RecMinWidth = 320;
     private const int RecMaxWidth = 4096;
     private const int RecBatchSize = 6;
-    private const int ClsBatchSize = 16;
     private const float RecTextScore = 0.5f;
+    private static readonly int[] RecWidthBuckets = { 320, 480, 640, 800, 960, 1280, 1600, 1920, 2560, 3200, 4096 };
+    private static readonly int[] RecCommonBuckets = { 320, 480, 640 };
 
     private static readonly string[] SupportedLanguages = { "zh-Hans-CN", "zh-CN", "en-US", "en-GB" };
 
@@ -633,6 +642,56 @@ public static class OcrService
         }
 
         return string.Empty;
+    }
+
+    /// <summary>
+    /// Pre-creates the fixed-shape DirectML sessions for the most common desktop resolutions,
+    /// recognition width buckets and the configured tier. Fixed shapes are compiled during
+    /// session creation, so running this in the background at MCP startup removes the cold
+    /// start from the first OCR request.
+    /// </summary>
+    public static async Task WarmupAsync(AppSettings? settings = null, CancellationToken ct = default)
+    {
+        AppSettings effective = settings ?? new AppSettings();
+        OnnxInferenceRuntime.Configure(effective);
+        OcrModelFiles models = ResolveModelFiles(effective);
+        string backend = OnnxInferenceRuntime.ResolveRequestedBackend(effective);
+        var tasks = new List<Task<OnnxModelLease>>();
+        (int Width, int Height)[] detShapes = models.Tier == ServerModelTier
+            ? new[] { (1024, 736), (1920, 1216) }
+            : new[] { (1024, 736), (1280, 800), (1920, 1216) };
+        foreach ((int width, int height) in detShapes)
+        {
+            int w = width;
+            int h = height;
+            tasks.Add(Task.Run(
+                () => AcquireOcrModel(
+                    models.DetModelPath, backend, "det", GetDetShapeOverrides(models, w, h)), ct));
+        }
+
+        int[] recBuckets = models.Tier == ServerModelTier ? new[] { 320, 480 } : RecCommonBuckets;
+        foreach (int bucket in recBuckets)
+        {
+            int b = bucket;
+            tasks.Add(Task.Run(
+                () => AcquireOcrModel(
+                    models.RecModelPath, backend, "rec", GetRecShapeOverrides(models, b)), ct));
+        }
+
+        try
+        {
+            await Task.WhenAll(tasks).ConfigureAwait(false);
+        }
+        finally
+        {
+            foreach (Task<OnnxModelLease> task in tasks)
+            {
+                if (task.IsCompletedSuccessfully)
+                {
+                    task.Result.Dispose();
+                }
+            }
+        }
     }
 
     public static Task<OcrResultData> RecognizeAsync(
@@ -1055,115 +1114,211 @@ public static class OcrService
         }
 
         ct.ThrowIfCancellationRequested();
-        using OnnxModelLease detLease = AcquireOcrModel(models.DetModelPath, backend, "det");
-        using OnnxModelLease clsLease = AcquireOcrModel(models.ClsModelPath, backend, "cls");
-        using OnnxModelLease recLease = AcquireOcrModel(models.RecModelPath, backend, "rec");
-        IReadOnlyList<string> characters = ResolveCharacterList(recLease.Session, models.DictionaryPath);
+        List<(int Start, int Size)> xRanges = BuildBalancedTileRanges(width, TileMaxWidth, TileOverlapSourcePixels);
+        List<(int Start, int Size)> yRanges = BuildBalancedTileRanges(height, TileMaxHeight, TileOverlapSourcePixels);
+        int tileCount = xRanges.Count * yRanges.Count;
+        int firstTileW = xRanges[0].Size;
+        int firstTileH = yRanges[0].Size;
+        (int _, int _, int firstCanvasW, int firstCanvasH) = GetDetInputShape(firstTileW, firstTileH);
 
-        List<int> xStarts = BuildBalancedTileStarts(width, TileMaxWidth, TileOverlapSourcePixels);
-        List<int> yStarts = BuildBalancedTileStarts(height, TileMaxHeight, TileOverlapSourcePixels);
-        int tileCount = xStarts.Count * yStarts.Count;
-        bool fallbackUsed = false;
-        long detMs = 0;
-        long recMs = 0;
-        var collected = new List<RawLine>();
-
-        foreach (int tileY in yStarts)
+        // Fixed-shape sessions let DirectML compile once at session creation (and in parallel
+        // across models/buckets) instead of recompiling the whole graph on first inference.
+        Task<OnnxModelLease> detTask = Task.Run(
+            () => AcquireOcrModel(
+                models.DetModelPath, backend, "det", GetDetShapeOverrides(models, firstCanvasW, firstCanvasH)), ct);
+        Dictionary<int, Task<OnnxModelLease>> recTasks = RecCommonBuckets.ToDictionary(
+            bucket => bucket,
+            bucket => Task.Run(
+                () => AcquireOcrModel(
+                    models.RecModelPath, backend, "rec", GetRecShapeOverrides(models, bucket)), ct));
+        OnnxModelLease? detLease = null;
+        var recLeases = new Dictionary<int, OnnxModelLease>();
+        try
         {
-            int tileH = Math.Min(TileMaxHeight, height - tileY);
-            foreach (int tileX in xStarts)
+            await Task.WhenAll(recTasks.Values.Append(detTask)).ConfigureAwait(false);
+            detLease = await detTask.ConfigureAwait(false);
+            foreach ((int bucket, Task<OnnxModelLease> task) in recTasks)
             {
-                ct.ThrowIfCancellationRequested();
-                int tileW = Math.Min(TileMaxWidth, width - tileX);
-                byte[] tile = CropBgra(bgra, width, tileX, tileY, tileW, tileH);
-                long detStart = Stopwatch.GetTimestamp();
-                List<DetBox> boxes = DetectLines(detLease, tile, tileW, tileH, ct);
-                detMs += ToMs(detStart, Stopwatch.GetTimestamp());
-                byte[] recognitionTile = tile;
-                if (boxes.Count == 0)
+                recLeases[bucket] = await task.ConfigureAwait(false);
+            }
+        }
+        catch
+        {
+            if (detTask.IsCompletedSuccessfully) detTask.Result.Dispose();
+            foreach (Task<OnnxModelLease> task in recTasks.Values)
+            {
+                if (task.IsCompletedSuccessfully) task.Result.Dispose();
+            }
+
+            throw;
+        }
+
+        bool backendFallback = detLease.BackendFallback || recLeases.Values.Any(l => l.BackendFallback);
+        using (detLease)
+        {
+            try
+            {
+                IReadOnlyList<string> characters = ResolveCharacterList(
+                    recLeases[RecMinWidth].Session, models.DictionaryPath);
+                bool fallbackUsed = false;
+                long detMs = 0;
+                long recMs = 0;
+                var collected = new List<RawLine>();
+
+                foreach ((int tileY, int tileH) in yRanges)
                 {
-                    byte[] enhanced = EnhanceGrayscale(tile, tileW, tileH);
-                    long fallbackDetStart = Stopwatch.GetTimestamp();
-                    List<DetBox> fallbackBoxes = DetectLines(detLease, enhanced, tileW, tileH, ct);
-                    detMs += ToMs(fallbackDetStart, Stopwatch.GetTimestamp());
-                    if (fallbackBoxes.Count > 0)
+                    foreach ((int tileX, int tileW) in xRanges)
                     {
-                        boxes = fallbackBoxes;
-                        recognitionTile = enhanced;
-                        fallbackUsed = true;
+                        ct.ThrowIfCancellationRequested();
+                        byte[] tile = CropBgra(bgra, width, tileX, tileY, tileW, tileH);
+                        long detStart = Stopwatch.GetTimestamp();
+                        List<DetBox> boxes = DetectLines(detLease, tile, tileW, tileH, ct);
+                        detMs += ToMs(detStart, Stopwatch.GetTimestamp());
+                        byte[] recognitionTile = tile;
+                        if (boxes.Count == 0)
+                        {
+                            byte[] enhanced = EnhanceGrayscale(tile, tileW, tileH);
+                            long fallbackDetStart = Stopwatch.GetTimestamp();
+                            List<DetBox> fallbackBoxes = DetectLines(detLease, enhanced, tileW, tileH, ct);
+                            detMs += ToMs(fallbackDetStart, Stopwatch.GetTimestamp());
+                            if (fallbackBoxes.Count > 0)
+                            {
+                                boxes = fallbackBoxes;
+                                recognitionTile = enhanced;
+                                fallbackUsed = true;
+                            }
+                        }
+
+                        if (boxes.Count == 0)
+                        {
+                            continue;
+                        }
+
+                        boxes = FilterClippedTileBoxes(
+                            boxes, tileW, tileH, tileX, tileY, width, height);
+                        if (boxes.Count == 0)
+                        {
+                            continue;
+                        }
+
+                        long recStart = Stopwatch.GetTimestamp();
+                        List<CropItem> crops = BuildCrops(
+                            recognitionTile, tileW, tileH, boxes, offsetX + tileX, offsetY + tileY);
+                        HashSet<int> neededBuckets = GetNeededRecBuckets(crops);
+                        List<int> missingBuckets = neededBuckets.Where(b => !recLeases.ContainsKey(b)).ToList();
+                        if (missingBuckets.Count > 0)
+                        {
+                            var tasks = missingBuckets.ToDictionary(
+                                b => b,
+                                b => Task.Run(
+                                    () => AcquireOcrModel(
+                                        models.RecModelPath, backend, "rec",
+                                        GetRecShapeOverrides(models, b)), ct));
+                            await Task.WhenAll(tasks.Values).ConfigureAwait(false);
+                            foreach (int bucket in missingBuckets)
+                            {
+                                OnnxModelLease lease = await tasks[bucket].ConfigureAwait(false);
+                                recLeases[bucket] = lease;
+                                backendFallback |= lease.BackendFallback;
+                            }
+                        }
+
+                        List<RawLine> lines = RecognizeTileLines(
+                            crops, bucket => recLeases[bucket], characters, ct);
+                        recMs += ToMs(recStart, Stopwatch.GetTimestamp());
+                        collected.AddRange(lines);
                     }
                 }
 
-                if (boxes.Count == 0)
-                {
-                    continue;
-                }
+                ct.ThrowIfCancellationRequested();
+                List<RawLine> rawLines = tileCount == 1
+                    ? collected
+                    : DeduplicateLines(collected);
+                rawLines = SortRawLines(rawLines);
 
-                boxes = FilterClippedTileBoxes(
-                    boxes, tileW, tileH, tileX, tileY, width, height);
-                if (boxes.Count == 0)
+                (List<OcrLineResult> linesResult, List<OcrWordResult> publicWords) = BuildPublicResults(rawLines);
+                string text = string.Join("\n", linesResult.Select(l => l.Text));
+                int charCount = text.Count(c => !char.IsWhiteSpace(c));
+                long duration = ToMs(started, Stopwatch.GetTimestamp());
+                return new OcrContent
                 {
-                    continue;
+                    Text = text,
+                    Lines = linesResult,
+                    Words = publicWords,
+                    CharCount = charCount,
+                    Region = new OcrRegionInfo { X = offsetX, Y = offsetY, Width = width, Height = height },
+                    FullWidth = fullWidth,
+                    FullHeight = fullHeight,
+                    Language = resolvedLanguage,
+                    Processing = new OcrProcessingInfo
+                    {
+                        HighPrecision = true,
+                        Scale = 1.0,
+                        TileCount = tileCount,
+                        FallbackUsed = fallbackUsed,
+                        Preprocess = "ppocr-db-det+ctc-rec",
+                        MaxImageDimension = Math.Max(TileMaxWidth, TileMaxHeight),
+                        DurationMs = duration,
+                        Backend = detLease.Backend,
+                        RequestedBackend = detLease.RequestedBackend,
+                        BackendFallback = backendFallback,
+                        ModelVersion = models.Version,
+                        ModelTier = models.Tier,
+                        DetModel = Path.GetFileName(models.DetModelPath),
+                        RecModel = Path.GetFileName(models.RecModelPath),
+                        ClsModel = Path.GetFileName(models.ClsModelPath),
+                        DetDurationMs = detMs,
+                        RecDurationMs = recMs,
+                        DetectedLineCount = rawLines.Count,
+                    },
+                };
+            }
+            finally
+            {
+                foreach (OnnxModelLease lease in recLeases.Values)
+                {
+                    lease.Dispose();
                 }
-
-                long recStart = Stopwatch.GetTimestamp();
-                List<RawLine> lines = RecognizeTileLines(
-                    recognitionTile, tileW, tileH, boxes, offsetX + tileX, offsetY + tileY,
-                    clsLease, recLease, characters, ct);
-                recMs += ToMs(recStart, Stopwatch.GetTimestamp());
-                collected.AddRange(lines);
             }
         }
+    }
 
-        ct.ThrowIfCancellationRequested();
-        List<RawLine> rawLines = tileCount == 1
-            ? collected
-            : DeduplicateLines(collected);
-        rawLines = SortRawLines(rawLines);
-
-        (List<OcrLineResult> linesResult, List<OcrWordResult> publicWords) = BuildPublicResults(rawLines);
-        string text = string.Join("\n", linesResult.Select(l => l.Text));
-        int charCount = text.Count(c => !char.IsWhiteSpace(c));
-        long duration = ToMs(started, Stopwatch.GetTimestamp());
-        return new OcrContent
+    private static IReadOnlyDictionary<string, long>? GetDetShapeOverrides(
+        OcrModelFiles models, int canvasWidth, int canvasHeight)
+    {
+        if (string.Equals(models.Version, "PP-OCRv4", StringComparison.OrdinalIgnoreCase))
         {
-            Text = text,
-            Lines = linesResult,
-            Words = publicWords,
-            CharCount = charCount,
-            Region = new OcrRegionInfo { X = offsetX, Y = offsetY, Width = width, Height = height },
-            FullWidth = fullWidth,
-            FullHeight = fullHeight,
-            Language = resolvedLanguage,
-            Processing = new OcrProcessingInfo
-            {
-                HighPrecision = true,
-                Scale = 1.0,
-                TileCount = tileCount,
-                FallbackUsed = fallbackUsed,
-                Preprocess = "ppocr-db-det+cls+ctc-rec",
-                MaxImageDimension = Math.Max(TileMaxWidth, TileMaxHeight),
-                DurationMs = duration,
-                Backend = detLease.Backend,
-                RequestedBackend = detLease.RequestedBackend,
-                BackendFallback = detLease.BackendFallback || recLease.BackendFallback || clsLease.BackendFallback,
-                ModelVersion = models.Version,
-                ModelTier = models.Tier,
-                DetModel = Path.GetFileName(models.DetModelPath),
-                RecModel = Path.GetFileName(models.RecModelPath),
-                ClsModel = Path.GetFileName(models.ClsModelPath),
-                DetDurationMs = detMs,
-                RecDurationMs = recMs,
-                DetectedLineCount = rawLines.Count,
-            },
+            return null; // legacy exporter uses different symbolic dimension names
+        }
+
+        return new Dictionary<string, long>
+        {
+            ["DynamicDimension.0"] = 1,
+            ["DynamicDimension.1"] = canvasHeight,
+            ["DynamicDimension.2"] = canvasWidth,
         };
     }
 
-    private static OnnxModelLease AcquireOcrModel(string modelPath, string backend, string task)
+    private static IReadOnlyDictionary<string, long>? GetRecShapeOverrides(OcrModelFiles models, int width)
+    {
+        if (string.Equals(models.Version, "PP-OCRv4", StringComparison.OrdinalIgnoreCase))
+        {
+            return null;
+        }
+
+        return new Dictionary<string, long>
+        {
+            ["DynamicDimension.0"] = RecBatchSize,
+            ["DynamicDimension.1"] = width,
+        };
+    }
+
+    private static OnnxModelLease AcquireOcrModel(
+        string modelPath, string backend, string task, IReadOnlyDictionary<string, long>? shapeOverrides = null)
     {
         try
         {
-            return OnnxInferenceRuntime.Acquire(modelPath, backend, null, "OCR");
+            return OnnxInferenceRuntime.Acquire(modelPath, backend, null, "OCR", shapeOverrides);
         }
         catch (OnnxInferenceException ex)
         {
@@ -1269,26 +1424,33 @@ public static class OcrService
         return lines;
     }
 
-    private static List<int> BuildBalancedTileStarts(int total, int maxSize, int overlap)
+    private static List<(int Start, int Size)> BuildBalancedTileRanges(int total, int maxSize, int overlap)
     {
-        var starts = new List<int>();
+        var ranges = new List<(int Start, int Size)>();
         if (total <= maxSize)
         {
-            starts.Add(0);
-            return starts;
+            ranges.Add((0, total));
+            return ranges;
         }
 
+        // Keep every tile at the same fixed max size so DirectML reuses one compiled shape.
+        // Large overlapping regions ensure text lines crossing a seam are fully contained in
+        // at least one tile (deduplication removes the repeated lines afterwards).
         int maxStep = Math.Max(1, maxSize - overlap);
-        int count = (int)Math.Ceiling((total - overlap) / (double)maxStep);
-        int tileSize = (int)Math.Ceiling((total + (long)(count - 1) * overlap) / (double)count);
-        int step = count <= 1 ? 0 : Math.Max(1, (total - tileSize) / Math.Max(1, count - 1));
+        int count = Math.Max(2, (int)Math.Ceiling((total - overlap) / (double)maxStep));
+        int size = maxSize;
         for (int i = 0; i < count; i++)
         {
-            int start = i == count - 1 ? Math.Max(0, total - tileSize) : Math.Min(i * step, Math.Max(0, total - tileSize));
-            starts.Add(start);
+            int start = i == 0
+                ? 0
+                : i == count - 1
+                    ? total - size
+                    : (int)Math.Round(i * (total - size) / (double)(count - 1));
+            start = Math.Clamp(start, 0, Math.Max(0, total - size));
+            ranges.Add((start, size));
         }
 
-        return starts.Distinct().ToList();
+        return ranges;
     }
 
     private static List<DetBox> DetectLines(
@@ -1302,34 +1464,17 @@ public static class OcrService
             throw new OcrException("PP-OCR 检测模型输入必须是 4 维 [N,3,H,W]。");
         }
 
-        int minSide = Math.Min(sourceWidth, sourceHeight);
-        double ratio = minSide < DetLimitSideLen ? (double)DetLimitSideLen / Math.Max(1, minSide) : 1.0;
-        int resizeH = Math.Max(32, (int)Math.Round(sourceHeight * ratio / 32.0) * 32);
-        int resizeW = Math.Max(32, (int)Math.Round(sourceWidth * ratio / 32.0) * 32);
-        byte[] resized = ResizeBgra(tileBgra, sourceWidth, sourceHeight, resizeW, resizeH, InterpolationMode.Bilinear);
-        int plane = resizeW * resizeH;
+        (int resizeW, int resizeH, int canvasW, int canvasH) = GetDetInputShape(sourceWidth, sourceHeight);
+        int plane = canvasW * canvasH;
         float[] input = new float[plane * 3];
-        for (int y = 0; y < resizeH; y++)
-        {
-            int pixelRow = y * resizeW * 4;
-            int row = y * resizeW;
-            for (int x = 0; x < resizeW; x++)
-            {
-                int p = pixelRow + x * 4;
-                int index = row + x;
-                // PaddleOCR / RapidOCR models are trained with OpenCV BGR channel order.
-                input[index] = resized[p] / 127.5f - 1f;              // B
-                input[plane + index] = resized[p + 1] / 127.5f - 1f;  // G
-                input[plane * 2 + index] = resized[p + 2] / 127.5f - 1f;  // R
-            }
-        }
+        WriteResizedBgr(tileBgra, sourceWidth, sourceHeight, input, 0, plane, canvasW, resizeW, resizeH);
 
         float[] probs;
         int outH;
         int outW;
         try
         {
-            var tensor = new DenseTensor<float>(input, new[] { 1, 3, resizeH, resizeW });
+            var tensor = new DenseTensor<float>(input, new[] { 1, 3, canvasH, canvasW });
             var inputs = new[] { NamedOnnxValue.CreateFromTensor(inputName, tensor) };
             using IDisposableReadOnlyCollection<DisposableNamedOnnxValue> results = session.Run(inputs);
             DisposableNamedOnnxValue first = results.First();
@@ -1379,143 +1524,274 @@ public static class OcrService
             throw new OcrException($"PP-OCR 检测推理失败：{ex.Message}");
         }
 
-        return ExtractDetBoxes(probs, outW, outH, sourceWidth, sourceHeight);
+        return ExtractDetBoxes(
+            probs, outW, outH, sourceWidth, sourceHeight, canvasW, canvasH, resizeW, resizeH);
     }
 
-    private static List<DetBox> ExtractDetBoxes(
-        float[] probs, int outW, int outH, int sourceWidth, int sourceHeight)
+    private static (int ResizeWidth, int ResizeHeight, int CanvasWidth, int CanvasHeight) GetDetInputShape(
+        int sourceWidth, int sourceHeight)
     {
-        int total = outW * outH;
-        bool[] threshold = new bool[total];
-        for (int i = 0; i < total; i++)
-        {
-            threshold[i] = probs[i] > DetThresh;
-        }
+        int minSide = Math.Min(sourceWidth, sourceHeight);
+        double ratio = minSide < DetLimitSideLen ? (double)DetLimitSideLen / Math.Max(1, minSide) : 1.0;
+        int resizeH = Math.Max(32, (int)Math.Round(sourceHeight * ratio / 32.0) * 32);
+        int resizeW = Math.Max(32, (int)Math.Round(sourceWidth * ratio / 32.0) * 32);
+        (int canvasW, int canvasH) = SelectDetInputShape(resizeW, resizeH);
+        return (resizeW, resizeH, canvasW, canvasH);
+    }
 
-        // 2x2 dilation approximates cv2.dilate([[1,1],[1,1]]).
-        bool[] mask = new bool[total];
-        for (int y = 0; y < outH; y++)
+    private static (int Width, int Height) SelectDetInputShape(int requiredWidth, int requiredHeight)
+    {
+        long requiredArea = (long)requiredWidth * requiredHeight;
+        int bestW = 0;
+        int bestH = 0;
+        long bestArea = long.MaxValue;
+        foreach ((int width, int height) in DetShapeBuckets)
         {
-            int row = y * outW;
-            for (int x = 0; x < outW; x++)
-            {
-                int i = row + x;
-                if (!threshold[i])
-                {
-                    continue;
-                }
-
-                mask[i] = true;
-                if (x + 1 < outW) mask[i + 1] = true;
-                if (y + 1 < outH) mask[i + outW] = true;
-                if (x + 1 < outW && y + 1 < outH) mask[i + outW + 1] = true;
-            }
-        }
-
-        var boxes = new List<DetBox>();
-        int[] stack = new int[total];
-        for (int start = 0; start < total; start++)
-        {
-            if (!mask[start])
+            if (width < requiredWidth || height < requiredHeight)
             {
                 continue;
             }
 
-            int top = 0;
-            stack[top++] = start;
-            mask[start] = false;
-            int minX = outW, maxX = -1, minY = outH, maxY = -1;
-            long pixelCount = 0;
-            double probSum = 0;
-            while (top > 0)
+            long area = (long)width * height;
+            if (area < bestArea)
             {
-                int index = stack[--top];
-                int x = index % outW;
-                int y = index / outW;
-                if (x < minX) minX = x;
-                if (x > maxX) maxX = x;
-                if (y < minY) minY = y;
-                if (y > maxY) maxY = y;
-                pixelCount++;
-                probSum += probs[index];
-                for (int dy = -1; dy <= 1; dy++)
+                bestArea = area;
+                bestW = width;
+                bestH = height;
+            }
+        }
+
+        if (bestW > 0 && bestArea <= requiredArea * DetBucketMaxPaddingRatio)
+        {
+            return (bestW, bestH);
+        }
+
+        return (requiredWidth, requiredHeight);
+    }
+
+    private static List<DetBox> ExtractDetBoxes(
+        float[] probs, int outW, int outH, int sourceWidth, int sourceHeight,
+        int canvasW, int canvasH, int contentWidth, int contentHeight)
+    {
+        int scanW = Math.Min(outW, Math.Max(1, (int)Math.Ceiling(contentWidth * (outW / (double)canvasW))));
+        int scanH = Math.Min(outH, Math.Max(1, (int)Math.Ceiling(contentHeight * (outH / (double)canvasH))));
+        int total = scanW * scanH;
+        byte[] mask = ArrayPool<byte>.Shared.Rent(total);
+        int[] stack = ArrayPool<int>.Shared.Rent(total);
+        for (int i = 0; i < total; i++)
+        {
+            mask[i] = 0;
+        }
+
+        try
+        {
+            // Threshold + 2x2 dilation approximates cv2.dilate([[1,1],[1,1]]).
+            for (int y = 0; y < scanH; y++)
+            {
+                int sourceRow = y * outW;
+                int maskRow = y * scanW;
+                for (int x = 0; x < scanW; x++)
                 {
-                    int ny = y + dy;
-                    if (ny < 0 || ny >= outH)
+                    if (probs[sourceRow + x] <= DetThresh)
                     {
                         continue;
                     }
 
-                    for (int dx = -1; dx <= 1; dx++)
-                    {
-                        if (dx == 0 && dy == 0)
-                        {
-                            continue;
-                        }
-
-                        int nx = x + dx;
-                        if (nx < 0 || nx >= outW)
-                        {
-                            continue;
-                        }
-
-                        int next = ny * outW + nx;
-                        if (mask[next])
-                        {
-                            mask[next] = false;
-                            stack[top++] = next;
-                        }
-                    }
+                    int i = maskRow + x;
+                    mask[i] = 1;
+                    if (x + 1 < scanW) mask[i + 1] = 1;
+                    if (y + 1 < scanH) mask[i + scanW] = 1;
+                    if (x + 1 < scanW && y + 1 < scanH) mask[i + scanW + 1] = 1;
                 }
             }
 
-            if (pixelCount == 0)
+            var boxes = new List<DetBox>();
+            for (int start = 0; start < total; start++)
             {
-                continue;
+                if (mask[start] == 0)
+                {
+                    continue;
+                }
+
+                int top = 0;
+                stack[top++] = start;
+                mask[start] = 0;
+                int minX = scanW, maxX = -1, minY = scanH, maxY = -1;
+                long pixelCount = 0;
+                double probSum = 0;
+                while (top > 0)
+                {
+                    int index = stack[--top];
+                    int x = index % scanW;
+                    int y = index / scanW;
+                    if (x < minX) minX = x;
+                    if (x > maxX) maxX = x;
+                    if (y < minY) minY = y;
+                    if (y > maxY) maxY = y;
+                    pixelCount++;
+                    probSum += probs[y * outW + x];
+                    for (int dy = -1; dy <= 1; dy++)
+                    {
+                        int ny = y + dy;
+                        if (ny < 0 || ny >= scanH)
+                        {
+                            continue;
+                        }
+
+                        for (int dx = -1; dx <= 1; dx++)
+                        {
+                            if (dx == 0 && dy == 0)
+                            {
+                                continue;
+                            }
+
+                            int nx = x + dx;
+                            if (nx < 0 || nx >= scanW)
+                            {
+                                continue;
+                            }
+
+                            int next = ny * scanW + nx;
+                            if (mask[next] != 0)
+                            {
+                                mask[next] = 0;
+                                stack[top++] = next;
+                            }
+                        }
+                    }
+                }
+
+                if (pixelCount == 0)
+                {
+                    continue;
+                }
+
+                int boxW = maxX - minX + 1;
+                int boxH = maxY - minY + 1;
+                if (boxW < DetMinSize || boxH < DetMinSize)
+                {
+                    continue;
+                }
+
+                double score = probSum / pixelCount;
+                if (score < DetBoxThresh)
+                {
+                    continue;
+                }
+
+                double area = boxW * (double)boxH;
+                double perimeter = 2.0 * (boxW + boxH);
+                double distance = area * DetUnclipRatio / Math.Max(1.0, perimeter);
+                double x0 = Math.Max(0, minX - distance);
+                double y0 = Math.Max(0, minY - distance);
+                double x1 = Math.Min(scanW, maxX + 1 + distance);
+                double y1 = Math.Min(scanH, maxY + 1 + distance);
+                if (x1 - x0 < DetMinSize + 2 || y1 - y0 < DetMinSize + 2)
+                {
+                    continue;
+                }
+
+                double sx = sourceWidth / (double)scanW;
+                double sy = sourceHeight / (double)scanH;
+                boxes.Add(new DetBox(
+                    Math.Clamp(x0 * sx, 0, sourceWidth),
+                    Math.Clamp(y0 * sy, 0, sourceHeight),
+                    Math.Clamp(x1 * sx, 0, sourceWidth),
+                    Math.Clamp(y1 * sy, 0, sourceHeight),
+                    score));
+                if (boxes.Count >= DetMaxCandidates)
+                {
+                    break;
+                }
             }
 
-            int boxW = maxX - minX + 1;
-            int boxH = maxY - minY + 1;
-            if (boxW < DetMinSize || boxH < DetMinSize)
+            return boxes;
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(mask);
+            ArrayPool<int>.Shared.Return(stack);
+        }
+    }
+
+    /// <summary>
+    /// Bilinear-resizes a BGRA source into BGR normalized CHW float planes without allocating
+    /// intermediate Bitmap/Graphics objects. Content is placed at the top-left of a larger
+    /// (zero/gray padded) canvas when a fixed DirectML shape bucket is used.
+    /// </summary>
+    private static void WriteResizedBgr(
+        byte[] source, int sourceWidth, int sourceHeight,
+        float[] destination, int destinationOffset, int planeSize,
+        int canvasWidth, int contentWidth, int contentHeight)
+    {
+        int bBase = destinationOffset;
+        int gBase = destinationOffset + planeSize;
+        int rBase = destinationOffset + planeSize * 2;
+        const float scale = 1f / 127.5f;
+        if (sourceWidth == contentWidth && sourceHeight == contentHeight)
+        {
+            for (int y = 0; y < contentHeight; y++)
             {
-                continue;
+                int srcRow = y * sourceWidth * 4;
+                int dstRow = y * canvasWidth;
+                for (int x = 0; x < contentWidth; x++)
+                {
+                    int p = srcRow + x * 4;
+                    int index = dstRow + x;
+                    destination[bBase + index] = source[p] * scale - 1f;
+                    destination[gBase + index] = source[p + 1] * scale - 1f;
+                    destination[rBase + index] = source[p + 2] * scale - 1f;
+                }
             }
 
-            double score = probSum / pixelCount;
-            if (score < DetBoxThresh)
-            {
-                continue;
-            }
-
-            double area = boxW * boxH;
-            double perimeter = 2.0 * (boxW + boxH);
-            double distance = area * DetUnclipRatio / Math.Max(1.0, perimeter);
-            double expandX = distance;
-            double expandY = distance;
-            double x0 = Math.Max(0, minX - expandX);
-            double y0 = Math.Max(0, minY - expandY);
-            double x1 = Math.Min(outW, maxX + 1 + expandX);
-            double y1 = Math.Min(outH, maxY + 1 + expandY);
-            if (x1 - x0 < DetMinSize + 2 || y1 - y0 < DetMinSize + 2)
-            {
-                continue;
-            }
-
-            double sx = sourceWidth / (double)outW;
-            double sy = sourceHeight / (double)outH;
-            boxes.Add(new DetBox(
-                Math.Clamp(x0 * sx, 0, sourceWidth),
-                Math.Clamp(y0 * sy, 0, sourceHeight),
-                Math.Clamp(x1 * sx, 0, sourceWidth),
-                Math.Clamp(y1 * sy, 0, sourceHeight),
-                score));
-            if (boxes.Count >= DetMaxCandidates)
-            {
-                break;
-            }
+            return;
         }
 
-        return boxes;
+        double scaleX = sourceWidth / (double)Math.Max(1, contentWidth);
+        double scaleY = sourceHeight / (double)Math.Max(1, contentHeight);
+        double startX = 0.5 * scaleX - 0.5;
+        double startY = 0.5 * scaleY - 0.5;
+        int maxX = sourceWidth - 1;
+        int maxY = sourceHeight - 1;
+        for (int y = 0; y < contentHeight; y++)
+        {
+            double fy = startY + y * scaleY;
+            if (fy < 0) fy = 0;
+            if (fy > maxY) fy = maxY;
+            int y0 = (int)fy;
+            int y1 = y0 < maxY ? y0 + 1 : y0;
+            float wy = (float)(fy - y0);
+            float wy0 = 1f - wy;
+            int srcRow0 = y0 * sourceWidth * 4;
+            int srcRow1 = y1 * sourceWidth * 4;
+            int dstRow = y * canvasWidth;
+            double fx = startX;
+            for (int x = 0; x < contentWidth; x++)
+            {
+                if (fx < 0) fx = 0;
+                if (fx > maxX) fx = maxX;
+                int x0 = (int)fx;
+                int x1 = x0 < maxX ? x0 + 1 : x0;
+                float wx = (float)(fx - x0);
+                float wx0 = 1f - wx;
+                float w00 = wx0 * wy0;
+                float w10 = wx * wy0;
+                float w01 = wx0 * wy;
+                float w11 = wx * wy;
+                int p00 = srcRow0 + x0 * 4;
+                int p10 = srcRow0 + x1 * 4;
+                int p01 = srcRow1 + x0 * 4;
+                int p11 = srcRow1 + x1 * 4;
+                int index = dstRow + x;
+                destination[bBase + index] =
+                    (source[p00] * w00 + source[p10] * w10 + source[p01] * w01 + source[p11] * w11) * scale - 1f;
+                destination[gBase + index] =
+                    (source[p00 + 1] * w00 + source[p10 + 1] * w10 + source[p01 + 1] * w01 + source[p11 + 1] * w11) * scale - 1f;
+                destination[rBase + index] =
+                    (source[p00 + 2] * w00 + source[p10 + 2] * w10 + source[p01 + 2] * w01 + source[p11 + 2] * w11) * scale - 1f;
+                fx += scaleX;
+            }
+        }
     }
 
     private static List<DetBox> FilterClippedTileBoxes(
@@ -1548,15 +1824,12 @@ public static class OcrService
         return result;
     }
 
-    private static List<RawLine> RecognizeTileLines(
-        byte[] tileBgra, int tileW, int tileH, List<DetBox> boxes, int tileGlobalX, int tileGlobalY,
-        OnnxModelLease clsLease, OnnxModelLease recLease, IReadOnlyList<string> characters,
-        CancellationToken ct)
+    private static List<CropItem> BuildCrops(
+        byte[] tileBgra, int tileW, int tileH, List<DetBox> boxes, int tileGlobalX, int tileGlobalY)
     {
         var crops = new List<CropItem>(boxes.Count);
         foreach (DetBox box in boxes)
         {
-            ct.ThrowIfCancellationRequested();
             int x0 = Math.Clamp((int)Math.Floor(box.X0), 0, Math.Max(0, tileW - 1));
             int y0 = Math.Clamp((int)Math.Floor(box.Y0), 0, Math.Max(0, tileH - 1));
             int x1 = Math.Clamp((int)Math.Ceiling(box.X1), Math.Min(tileW, x0 + 1), tileW);
@@ -1572,22 +1845,48 @@ public static class OcrService
             crops.Add(new CropItem(crop, w, h, x0 + tileGlobalX, y0 + tileGlobalY, x1 + tileGlobalX, y1 + tileGlobalY));
         }
 
+        return crops;
+    }
+
+    private static HashSet<int> GetNeededRecBuckets(List<CropItem> crops)
+    {
+        var buckets = new HashSet<int>();
+        for (int start = 0; start < crops.Count; start += RecBatchSize)
+        {
+            int count = Math.Min(RecBatchSize, crops.Count - start);
+            double maxRatio = RecMinWidth / (double)RecImageHeight;
+            for (int n = 0; n < count; n++)
+            {
+                CropItem crop = crops[start + n];
+                maxRatio = Math.Max(maxRatio, crop.Width / (double)Math.Max(1, crop.Height));
+            }
+
+            int neededWidth = Math.Min(RecMaxWidth, Math.Max(RecMinWidth, (int)Math.Ceiling(RecImageHeight * maxRatio)));
+            buckets.Add(SelectRecWidthBucket(neededWidth));
+        }
+
+        return buckets;
+    }
+
+    private static List<RawLine> RecognizeTileLines(
+        List<CropItem> crops, Func<int, OnnxModelLease> getRecLease, IReadOnlyList<string> characters,
+        CancellationToken ct)
+    {
         if (crops.Count == 0)
         {
             return new List<RawLine>();
         }
 
-        bool[] rotateHints = ClassifyCrops180Hints(clsLease, crops, ct);
-        List<(string Text, float Score)> recognized = RecognizeCrops(recLease, crops, characters, ct);
+        List<(string Text, float Score)> recognized = RecognizeCrops(getRecLease, crops, characters, ct);
 
-        // The lightweight 0/180 classifier can be confused by colored badges or unusual
-        // backgrounds. Never blindly flip based on it: re-run uncertain / empty lines in the
-        // rotated orientation and keep whichever orientation the recognizer scores higher.
+        // Unconditionally flipping based on the lightweight 0/180 classifier can misfire on
+        // colored badges. Retry uncertain / empty lines in the opposite orientation instead and
+        // keep whichever orientation the recognizer scores higher.
         var retryIndexes = new List<int>();
         for (int i = 0; i < crops.Count; i++)
         {
             bool empty = string.IsNullOrWhiteSpace(recognized[i].Text);
-            if (empty || recognized[i].Score < 0.75f || (rotateHints[i] && recognized[i].Score < 0.90f))
+            if (empty || recognized[i].Score < 0.95f)
             {
                 retryIndexes.Add(i);
             }
@@ -1596,7 +1895,7 @@ public static class OcrService
         if (retryIndexes.Count > 0)
         {
             List<CropItem> rotated = retryIndexes.Select(i => crops[i].RotatedCopy180()).ToList();
-            List<(string Text, float Score)> rotatedResults = RecognizeCrops(recLease, rotated, characters, ct);
+            List<(string Text, float Score)> rotatedResults = RecognizeCrops(getRecLease, rotated, characters, ct);
             for (int j = 0; j < retryIndexes.Count; j++)
             {
                 int index = retryIndexes[j];
@@ -1636,82 +1935,27 @@ public static class OcrService
         return lines;
     }
 
-    private static bool[] ClassifyCrops180Hints(OnnxModelLease lease, List<CropItem> crops, CancellationToken ct)
+    private static int SelectRecWidthBucket(int neededWidth)
     {
-        var hints = new bool[crops.Count];
-        InferenceSession session = lease.Session;
-        string inputName = session.InputMetadata.Keys.First();
-        for (int start = 0; start < crops.Count; start += ClsBatchSize)
+        foreach (int bucket in RecWidthBuckets)
         {
-            ct.ThrowIfCancellationRequested();
-            int count = Math.Min(ClsBatchSize, crops.Count - start);
-            int plane = ClsImageHeight * ClsImageWidth;
-            float[] input = new float[count * 3 * plane];
-            for (int n = 0; n < count; n++)
+            if (bucket >= neededWidth)
             {
-                CropItem crop = crops[start + n];
-                int resizedW = Math.Min(ClsImageWidth, Math.Max(1, (int)Math.Ceiling(ClsImageHeight * (double)crop.Width / crop.Height)));
-                byte[] resized = ResizeBgra(crop.Bgra, crop.Width, crop.Height, resizedW, ClsImageHeight, InterpolationMode.Bilinear);
-                FillNormalizedRgb(input, n * 3 * plane, ClsImageWidth, ClsImageHeight, resized, resizedW, ClsImageHeight);
-            }
-
-            float[] probs;
-            int outputCount;
-            try
-            {
-                var tensor = new DenseTensor<float>(input, new[] { count, 3, ClsImageHeight, ClsImageWidth });
-                var inputs = new[] { NamedOnnxValue.CreateFromTensor(inputName, tensor) };
-                using IDisposableReadOnlyCollection<DisposableNamedOnnxValue> results = session.Run(inputs);
-                Tensor<float> outputTensor = results.First().AsTensor<float>();
-                int[] dims = outputTensor.Dimensions.ToArray();
-                if (dims.Length < 2 || dims[^1] < 2)
-                {
-                    throw new OcrException($"PP-OCR 方向分类模型输出形状无效：[{string.Join(",", dims)}]。");
-                }
-
-                outputCount = count;
-                probs = new float[outputCount * 2];
-                if (outputTensor is DenseTensor<float> dense)
-                {
-                    dense.Buffer.Span[..probs.Length].CopyTo(probs);
-                }
-                else
-                {
-                    int i = 0;
-                    foreach (float value in outputTensor)
-                    {
-                        if (i >= probs.Length)
-                        {
-                            break;
-                        }
-
-                        probs[i++] = value;
-                    }
-                }
-            }
-            catch (Exception ex) when (ex is not OcrException and not OperationCanceledException)
-            {
-                throw new OcrException($"PP-OCR 方向分类推理失败：{ex.Message}");
-            }
-
-            for (int n = 0; n < count; n++)
-            {
-                float prob0 = probs[n * 2];
-                float prob1 = probs[n * 2 + 1];
-                hints[start + n] = prob1 > prob0 && prob1 > ClsThresh;
+                return bucket;
             }
         }
 
-        return hints;
+        return RecMaxWidth;
     }
 
     private static List<(string Text, float Score)> RecognizeCrops(
-        OnnxModelLease lease, List<CropItem> crops, IReadOnlyList<string> characters, CancellationToken ct)
+        Func<int, OnnxModelLease> getRecLease, List<CropItem> crops, IReadOnlyList<string> characters,
+        CancellationToken ct)
     {
-        InferenceSession session = lease.Session;
-        string inputName = session.InputMetadata.Keys.First();
         int classCount = characters.Count;
         var results = new List<(string Text, float Score)>(crops.Count);
+        float[]? inputBuffer = null;
+        int inputBufferWidth = 0;
         for (int start = 0; start < crops.Count; start += RecBatchSize)
         {
             ct.ThrowIfCancellationRequested();
@@ -1723,32 +1967,47 @@ public static class OcrService
                 maxRatio = Math.Max(maxRatio, crop.Width / (double)Math.Max(1, crop.Height));
             }
 
-            int batchWidth = Math.Min(RecMaxWidth, Math.Max(RecMinWidth, (int)Math.Ceiling(RecImageHeight * maxRatio)));
+            int neededWidth = Math.Min(RecMaxWidth, Math.Max(RecMinWidth, (int)Math.Ceiling(RecImageHeight * maxRatio)));
+            int batchWidth = SelectRecWidthBucket(neededWidth);
+            InferenceSession session = getRecLease(batchWidth).Session;
+            string inputName = session.InputMetadata.Keys.First();
             int plane = RecImageHeight * batchWidth;
-            float[] input = new float[count * 3 * plane];
+            if (inputBuffer is null || inputBufferWidth != batchWidth)
+            {
+                inputBuffer = new float[RecBatchSize * 3 * plane];
+                inputBufferWidth = batchWidth;
+            }
+            else
+            {
+                Array.Clear(inputBuffer, 0, inputBuffer.Length);
+            }
+
             for (int n = 0; n < count; n++)
             {
                 CropItem crop = crops[start + n];
                 int resizedW = Math.Min(batchWidth, Math.Max(1, (int)Math.Ceiling(RecImageHeight * (double)crop.Width / crop.Height)));
-                byte[] resized = ResizeBgra(crop.Bgra, crop.Width, crop.Height, resizedW, RecImageHeight, InterpolationMode.Bilinear);
-                FillNormalizedRgb(input, n * 3 * plane, batchWidth, RecImageHeight, resized, resizedW, RecImageHeight);
+                WriteResizedBgr(
+                    crop.Bgra, crop.Width, crop.Height, inputBuffer, n * 3 * plane, plane,
+                    batchWidth, resizedW, RecImageHeight);
             }
 
             float[] outputData;
+            int batchRows;
             int timeSteps;
             int outputClasses;
             try
             {
-                var tensor = new DenseTensor<float>(input, new[] { count, 3, RecImageHeight, batchWidth });
+                var tensor = new DenseTensor<float>(inputBuffer, new[] { RecBatchSize, 3, RecImageHeight, batchWidth });
                 var inputs = new[] { NamedOnnxValue.CreateFromTensor(inputName, tensor) };
                 using IDisposableReadOnlyCollection<DisposableNamedOnnxValue> runResults = session.Run(inputs);
                 Tensor<float> outputTensor = runResults.First().AsTensor<float>();
                 int[] dims = outputTensor.Dimensions.ToArray();
-                if (dims.Length != 3 || dims[0] != count)
+                if (dims.Length != 3 || dims[0] < count)
                 {
                     throw new OcrException($"PP-OCR 识别输出形状无效：[{string.Join(",", dims)}]。");
                 }
 
+                batchRows = dims[0];
                 timeSteps = dims[1];
                 outputClasses = dims[2];
                 if (outputClasses < classCount)
@@ -1757,7 +2016,7 @@ public static class OcrService
                         $"PP-OCR 识别输出类别数 {outputClasses} 小于字符表 {classCount}。");
                 }
 
-                outputData = new float[count * timeSteps * outputClasses];
+                outputData = new float[batchRows * timeSteps * outputClasses];
                 if (outputTensor is DenseTensor<float> dense)
                 {
                     dense.Buffer.Span[..outputData.Length].CopyTo(outputData);
@@ -1822,30 +2081,6 @@ public static class OcrService
         }
 
         return results;
-    }
-
-    private static void FillNormalizedRgb(
-        float[] destination, int offset, int targetWidth, int targetHeight,
-        byte[] resizedBgra, int resizedWidth, int resizedHeight)
-    {
-        int plane = targetWidth * targetHeight;
-        int rBase = offset;
-        int gBase = offset + plane;
-        int bBase = offset + plane * 2;
-        for (int y = 0; y < resizedHeight; y++)
-        {
-            int pixelRow = y * resizedWidth * 4;
-            int row = y * targetWidth;
-            for (int x = 0; x < resizedWidth; x++)
-            {
-                int p = pixelRow + x * 4;
-                int index = row + x;
-                // PP-OCR models expect BGR channel order (matching OpenCV/PaddleOCR).
-                destination[bBase + index] = resizedBgra[p] / 127.5f - 1f;
-                destination[gBase + index] = resizedBgra[p + 1] / 127.5f - 1f;
-                destination[rBase + index] = resizedBgra[p + 2] / 127.5f - 1f;
-            }
-        }
     }
 
     private static List<RawWord> BuildWordsFromLineText(
@@ -1965,87 +2200,6 @@ public static class OcrService
         }
 
         return tile;
-    }
-
-    private static byte[] ResizeBgra(
-        byte[] bgra, int width, int height, int outWidth, int outHeight, InterpolationMode mode)
-    {
-        if (width == outWidth && height == outHeight)
-        {
-            return (byte[])bgra.Clone();
-        }
-
-        using var source = CreateBitmap(bgra, width, height);
-        using var target = new Bitmap(outWidth, outHeight, PixelFormat.Format32bppRgb);
-        using (Graphics graphics = Graphics.FromImage(target))
-        {
-            graphics.CompositingMode = CompositingMode.SourceCopy;
-            graphics.InterpolationMode = mode;
-            graphics.PixelOffsetMode = PixelOffsetMode.HighQuality;
-            graphics.SmoothingMode = SmoothingMode.None;
-            graphics.DrawImage(source, new Rectangle(0, 0, outWidth, outHeight),
-                new Rectangle(0, 0, width, height), GraphicsUnit.Pixel);
-        }
-
-        return ReadBitmap(target);
-    }
-
-    private static Bitmap CreateBitmap(byte[] bgra, int width, int height)
-    {
-        var bitmap = new Bitmap(width, height, PixelFormat.Format32bppRgb);
-        BitmapData data = bitmap.LockBits(
-            new Rectangle(0, 0, width, height), ImageLockMode.WriteOnly, PixelFormat.Format32bppRgb);
-        try
-        {
-            int rowBytes = width * 4;
-            if (data.Stride == rowBytes)
-            {
-                Marshal.Copy(bgra, 0, data.Scan0, rowBytes * height);
-            }
-            else
-            {
-                for (int row = 0; row < height; row++)
-                {
-                    Marshal.Copy(bgra, row * rowBytes, IntPtr.Add(data.Scan0, row * data.Stride), rowBytes);
-                }
-            }
-        }
-        finally
-        {
-            bitmap.UnlockBits(data);
-        }
-
-        return bitmap;
-    }
-
-    private static byte[] ReadBitmap(Bitmap bitmap)
-    {
-        int width = bitmap.Width;
-        int height = bitmap.Height;
-        int rowBytes = width * 4;
-        byte[] bytes = new byte[rowBytes * height];
-        BitmapData data = bitmap.LockBits(
-            new Rectangle(0, 0, width, height), ImageLockMode.ReadOnly, PixelFormat.Format32bppRgb);
-        try
-        {
-            if (data.Stride == rowBytes)
-            {
-                Marshal.Copy(data.Scan0, bytes, 0, bytes.Length);
-            }
-            else
-            {
-                for (int row = 0; row < height; row++)
-                {
-                    Marshal.Copy(IntPtr.Add(data.Scan0, row * data.Stride), bytes, row * rowBytes, rowBytes);
-                }
-            }
-        }
-        finally
-        {
-            bitmap.UnlockBits(data);
-        }
-
-        return bytes;
     }
 
     private static byte[] EnhanceGrayscale(byte[] bgra, int width, int height)

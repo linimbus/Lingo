@@ -82,6 +82,21 @@ public sealed class McpServerHost : IAsyncDisposable
         _app = app;
         _activeSettings = settings.Clone();
         McpLog.Info($"服务已启动：{Endpoint}（认证：{(_activeSettings.AuthEnabled ? "Basic" : "关闭")}）");
+
+        // Preload fixed-shape OCR sessions in the background to hide DirectML cold start.
+        _ = Task.Run(async () =>
+        {
+            try
+            {
+                await Task.Delay(150).ConfigureAwait(false);
+                await _bridge.WarmupAsync().ConfigureAwait(false);
+                McpLog.Info("OCR 模型预热完成。");
+            }
+            catch (Exception ex)
+            {
+                McpLog.Warn("OCR 模型预热失败（不影响服务）：" + ex.Message);
+            }
+        });
     }
 
     public async Task StopAsync()

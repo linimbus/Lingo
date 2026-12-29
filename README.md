@@ -247,22 +247,22 @@ Models/
 
 ## 部署步骤
 
-以下以发布包 `1.5.0`、部署目录 `D:\LingoCLI` 为例：
+以下以发布包 `1.6.0`、部署目录 `D:\LingoCLI` 为例：
 
 1. 从 GitHub Release 下载 `lingo-cli-<版本>.zip` 和 `lingo-models-<版本>.zip`。
 2. 解压 CLI zip。CLI zip 内包含一个顶层目录 `lingo-cli-<版本>\`，确保最终的 `lingo-cli.exe`、`SKILL.md` 等文件位于部署目录中：
 
 ```powershell
 New-Item -ItemType Directory -Force D:\LingoCLI | Out-Null
-Expand-Archive .\lingo-cli-1.5.0.zip -DestinationPath D:\LingoCLI -Force
-Move-Item D:\LingoCLI\lingo-cli-1.5.0\* D:\LingoCLI -Force
-Remove-Item D:\LingoCLI\lingo-cli-1.5.0 -Recurse -Force
+Expand-Archive .\lingo-cli-1.6.0.zip -DestinationPath D:\LingoCLI -Force
+Move-Item D:\LingoCLI\lingo-cli-1.6.0\* D:\LingoCLI -Force
+Remove-Item D:\LingoCLI\lingo-cli-1.6.0 -Recurse -Force
 ```
 
 3. 将模型包解压到 `SKILL.md`（以及 `lingo-cli.exe`）所在的目录。模型包内自带 `Models\` 顶层目录，解压后应得到 `Models\icon_detect_v3.onnx` 与 `Models\ocr\` 下的 OCR 模型：
 
 ```powershell
-Expand-Archive .\lingo-models-1.5.0.zip -DestinationPath D:\LingoCLI -Force
+Expand-Archive .\lingo-models-1.6.0.zip -DestinationPath D:\LingoCLI -Force
 ```
 
 4. 验证部署环境与模型状态：
@@ -316,6 +316,7 @@ CLI 会读取数据目录中的 `settings.json`（默认 `%APPDATA%\LingoControl
 - 元素缓存键包含图片像素内容 SHA-256、区域/整图尺寸、模型路径/修改时间/大小、sidecar、后端与检测参数；OCR 缓存键包含区域像素 SHA-256、区域/整图尺寸、语言标签、精度档位、模型文件指纹与推理后端。
 - 仅保存识别结果 JSON，不保存图片；超出记录数上限时按最近写入时间清理旧记录。
 - 元素识别与 OCR 共用的 ONNX Runtime 模型会话缓存（DirectML/CPU）在最后一次推理调用后空闲超过 `inferenceCacheIdleMinutes`（默认 60 分钟）自动释放；设为 `0` 可保持模型常驻不清理。CLI 每次进程退出会自然释放，MCP 常驻进程按该时间自动回收。
+- OCR 推理加速（不改变模型精度）：检测/识别使用固定形状 DirectML 会话（形状桶 + 固定 batch/宽度，避免动态 shape 重编译），并按分辨率形状缓存会话；检测模型与常用识别宽度在首次请求时并行编译；MCP 启动后在后台预热常用分辨率/宽度模型；大图使用等尺寸重叠分块；检测与识别缩放直接从 BGRA 像素双线性采样到归一化张量，避免逐行创建 Bitmap/Graphics 的中间开销。
 - 环境变量 `LINGO_ELEMENT_CACHE_DIR` 可覆盖缓存目录，`LINGO_ICON_MODEL` 可覆盖元素模型路径，`LINGO_OCR_MODEL_DIR` / `LINGO_OCR_TIER` 可覆盖 OCR 模型目录/精度档位；JSON 的 `cacheDir` / `model` / `ocrModelTier` / `noCache` 仅作用于本次动作链。
 
 ## 从源码构建与测试
@@ -490,7 +491,7 @@ GET  http://127.0.0.1:8765/health
   "result": {
     "protocolVersion": "2025-03-26",
     "capabilities": { "tools": { "listChanged": false } },
-    "serverInfo": { "name": "lingo-mcp", "version": "1.5.0" },
+    "serverInfo": { "name": "lingo-mcp", "version": "1.6.0" },
     "instructions": "lingo-mcp runs Windows local visual GUI automation action chains. Call lingo_run_chain with the same JSON object accepted by lingo-cli (steps is required). ..."
   }
 }

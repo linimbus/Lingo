@@ -166,7 +166,8 @@ public static class OnnxInferenceRuntime
     /// inference call and dispose it promptly so the idle reaper can release the native session.
     /// </summary>
     public static OnnxModelLease Acquire(
-        string modelPath, string requestedBackend, AppLog? log = null, string category = "Inference")
+        string modelPath, string requestedBackend, AppLog? log = null, string category = "Inference",
+        IReadOnlyDictionary<string, long>? freeDimensionOverrides = null)
     {
         if (string.IsNullOrWhiteSpace(modelPath))
         {
@@ -196,15 +197,31 @@ public static class OnnxInferenceRuntime
             backendRequest = "directml";
         }
 
-        string key = string.Join("|", fullPath, info.Length, info.LastWriteTimeUtc.Ticks, backendRequest);
+        Dictionary<string, long>? overrides = null;
+        string overrideKey = string.Empty;
+        if (freeDimensionOverrides is { Count: > 0 })
+        {
+            overrides = new Dictionary<string, long>(StringComparer.Ordinal);
+            foreach ((string name, long value) in freeDimensionOverrides)
+            {
+                overrides[name] = value;
+            }
+
+            overrideKey = "|shape:" + string.Join(
+                ",", overrides.OrderBy(p => p.Key, StringComparer.Ordinal).Select(p => $"{p.Key}={p.Value}"));
+        }
+
+        string key = string.Join("|", fullPath, info.Length, info.LastWriteTimeUtc.Ticks, backendRequest) + overrideKey;
         CacheEntry entry;
+        bool createdNow = false;
         lock (Sync)
         {
             EnsureTimerLocked();
             if (!Cache.TryGetValue(key, out entry!))
             {
-                entry = new CacheEntry(key, fullPath, backendRequest);
+                entry = new CacheEntry(key, fullPath, backendRequest, overrides);
                 Cache[key] = entry;
+                createdNow = true;
             }
 
             entry.RefCount++;
@@ -222,15 +239,28 @@ public static class OnnxInferenceRuntime
                         CreateSession(entry, log, category);
                         entry.Ready = true;
                     }
-                    catch
+                    catch (Exception ex)
                     {
-                        lock (Sync)
+                        if (entry.FreeDimensionOverrides is { Count: > 0 } && ex is OnnxInferenceException)
                         {
-                            Cache.Remove(key);
-                            entry.RefCount = Math.Max(0, entry.RefCount - 1);
+                            log?.Warn(category, $"固定输入形状初始化失败，回退动态形状：{ex.Message}");
+                            entry.FreeDimensionOverrides = null;
+                            try
+                            {
+                                CreateSession(entry, log, category);
+                                entry.Ready = true;
+                            }
+                            catch
+                            {
+                                RemoveFailedEntry(key, entry);
+                                throw;
+                            }
                         }
-
-                        throw;
+                        else
+                        {
+                            RemoveFailedEntry(key, entry);
+                            throw;
+                        }
                     }
                 }
             }
@@ -245,7 +275,21 @@ public static class OnnxInferenceRuntime
             backend,
             entry.RequestedBackend,
             fallback,
+            createdNow,
             () => Release(key, entry));
+    }
+
+    private static void RemoveFailedEntry(string key, CacheEntry entry)
+    {
+        lock (Sync)
+        {
+            if (Cache.TryGetValue(key, out CacheEntry? current) && ReferenceEquals(current, entry))
+            {
+                Cache.Remove(key);
+            }
+
+            entry.RefCount = Math.Max(0, entry.RefCount - 1);
+        }
     }
 
     private static void Release(string key, CacheEntry entry)
@@ -303,7 +347,7 @@ public static class OnnxInferenceRuntime
             {
                 try
                 {
-                    using var dmlOptions = CreateSessionOptions();
+                    using var dmlOptions = CreateSessionOptions(entry.FreeDimensionOverrides);
                     dmlOptions.AppendExecutionProvider_DML(0);
                     session = new InferenceSession(entry.ModelPath, dmlOptions);
                     actualBackend = "directml";
@@ -320,7 +364,7 @@ public static class OnnxInferenceRuntime
         {
             try
             {
-                using var cpuOptions = CreateSessionOptions();
+                using var cpuOptions = CreateSessionOptions(entry.FreeDimensionOverrides);
                 session = new InferenceSession(entry.ModelPath, cpuOptions);
                 actualBackend = "cpu";
             }
@@ -342,11 +386,11 @@ public static class OnnxInferenceRuntime
         entry.BackendFallback = fallback;
     }
 
-    private static SessionOptions CreateSessionOptions()
+    private static SessionOptions CreateSessionOptions(IReadOnlyDictionary<string, long>? freeDimensionOverrides = null)
     {
         // Keep CPU/GPU arena memory bounded: large YOLO/OCR models can otherwise reserve
         // well over 2 GB and fail on machines with limited free commit budget.
-        return new SessionOptions
+        var options = new SessionOptions
         {
             GraphOptimizationLevel = GraphOptimizationLevel.ORT_ENABLE_ALL,
             ExecutionMode = ExecutionMode.ORT_SEQUENTIAL,
@@ -354,6 +398,15 @@ public static class OnnxInferenceRuntime
             EnableMemoryPattern = false,
             LogSeverityLevel = OrtLoggingLevel.ORT_LOGGING_LEVEL_ERROR,
         };
+        if (freeDimensionOverrides is not null)
+        {
+            foreach ((string name, long value) in freeDimensionOverrides)
+            {
+                options.AddFreeDimensionOverrideByName(name, value);
+            }
+        }
+
+        return options;
     }
 
     private static void EnsureTimerLocked()
@@ -471,16 +524,19 @@ public static class OnnxInferenceRuntime
 
     private sealed class CacheEntry
     {
-        public CacheEntry(string key, string modelPath, string requestedBackend)
+        public CacheEntry(
+            string key, string modelPath, string requestedBackend, Dictionary<string, long>? freeDimensionOverrides)
         {
             Key = key;
             ModelPath = modelPath;
             RequestedBackend = requestedBackend;
+            FreeDimensionOverrides = freeDimensionOverrides;
         }
 
         public string Key { get; }
         public string ModelPath { get; }
         public string RequestedBackend { get; }
+        public Dictionary<string, long>? FreeDimensionOverrides { get; set; }
         public object Sync { get; } = new();
         public InferenceSession? Session { get; set; }
         public bool Ready { get; set; }
@@ -499,12 +555,14 @@ public sealed class OnnxModelLease : IDisposable
     private bool _disposed;
 
     internal OnnxModelLease(
-        InferenceSession session, string backend, string requestedBackend, bool fallback, Action release)
+        InferenceSession session, string backend, string requestedBackend, bool fallback,
+        bool isNewSession, Action release)
     {
         Session = session;
         Backend = backend;
         RequestedBackend = requestedBackend;
         BackendFallback = fallback;
+        IsNewSession = isNewSession;
         _release = release;
     }
 
@@ -512,6 +570,7 @@ public sealed class OnnxModelLease : IDisposable
     public string Backend { get; }
     public string RequestedBackend { get; }
     public bool BackendFallback { get; }
+    public bool IsNewSession { get; }
 
     public void Dispose()
     {

@@ -291,7 +291,8 @@ public sealed class McpSettingsStore
         AppPaths.Configure(string.IsNullOrWhiteSpace(settings.DataDirectory) ? null : settings.DataDirectory);
     }
 
-    public static void ApplyCliSettingsAtCurrentDataDirectory(McpSettings settings)
+    /// <summary>Builds the effective CLI/OCR settings for the current data directory without writing.</summary>
+    public static AppSettings BuildEffectiveCliSettings(McpSettings settings)
     {
         AppSettings cli = new();
         try
@@ -328,7 +329,12 @@ public sealed class McpSettingsStore
         cli.ElementNmsIouThreshold = Math.Clamp(cli.ElementNmsIouThreshold, 0.05, 0.95);
         cli.ElementCacheMaxFiles = ElementDetectionService.NormalizeElementCacheMaxFiles(cli.ElementCacheMaxFiles);
         cli.OcrCacheMaxFiles = OcrService.NormalizeOcrCacheMaxFiles(cli.OcrCacheMaxFiles);
+        return cli;
+    }
 
+    public static void ApplyCliSettingsAtCurrentDataDirectory(McpSettings settings)
+    {
+        AppSettings cli = BuildEffectiveCliSettings(settings);
         OnnxInferenceRuntime.ConfigureIdleMinutes(cli.InferenceCacheIdleMinutes);
 
         string json = JsonSerializer.Serialize(cli, JsonDefaults.Options);
