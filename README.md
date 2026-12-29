@@ -5,8 +5,8 @@
 核心能力：
 
 1. **统一 JSON 入口**：`lingo-cli actions.json` 或 `Get-Content actions.json -Raw | lingo-cli`，所有配置与参数都在 JSON 中。
-2. **OCR 文字识别**：基于 Windows 原生 `Windows.Media.Ocr`，返回全文、行/词文本、边界框和中心坐标。
-3. **UI 元素识别**：基于 ONNX Runtime 与 OmniParser `icon_detect_v3`，检测图标、按钮等可交互元素，并融合 OCR 文字生成可读标签。
+2. **OCR 文字识别**：基于 PP-OCRv4 多精度 ONNX 模型（默认 mobile 快速档，可选 server 高精度档），通过 `Microsoft.ML.OnnxRuntime` 执行，返回全文、行/词文本、边界框和中心坐标。
+3. **UI 元素识别**：基于 ONNX Runtime 与 OmniParser `icon_detect_v3`，检测图标、按钮等可交互元素，并融合 OCR 文字生成可读标签。OCR 与元素识别共用同一推理运行时、DirectML（GPU 优先、自动回退 CPU）后端与模型空闲回收缓存。
 4. **截图与视觉定位**：支持主屏、全部显示器虚拟桌面、区域、窗口（含 PrintWindow）截图、PNG 保存、屏幕/图片 OCR 与元素定位。
 5. **GUI 动作链控制**：窗口、鼠标、键盘、剪贴板、等待条件与视觉识别可在同一条链中连续执行，支持随机延迟和逐步结果。
 
@@ -185,7 +185,7 @@ Lingo/
 │  │  ├─ Program.cs              # --headless / --tray / 设置界面入口
 │  │  ├─ McpServerHost.cs        # Kestrel HTTP MCP JSON-RPC 服务与 Basic 认证
 │  │  ├─ McpUpdater.cs           # GitHub Release 自动更新与 SHA256 模型校验
-│  │  ├─ SettingsForm.cs         # 简单设置界面
+│  │  ├─ SettingsWindow.xaml     # WPF + WPF UI 设置界面
 │  │  └─ Assets/                 # 透明背景显示器 + 绿色升级箭头图标
 │  ├─ SKILL.md                   # Agent 技能说明（随 CLI/MCP zip 发布）
 │  └─ Lingo.csproj
@@ -209,9 +209,9 @@ Lingo/
 
 - Windows 10/11 x64
 - .NET 10 Desktop Runtime 与 ASP.NET Core Runtime（框架依赖发布）
-- OCR 使用 Windows 内置 OCR，不需要网络；需要安装对应语言的 Windows 语言包与“光学字符识别”功能
-- 图标/UI 元素识别需要 `icon_detect_v3.onnx` 模型文件（CLI zip 不包含模型）
-- 仅 OCR 动作（`ocr`、`find-text`，或 `analyze` 仅 `ocr:true`）不需要模型
+- OCR 使用 PP-OCRv4 ONNX 模型，不需要 Windows 语言包或网络；OCR 与元素识别模型统一由 `lingo-models-<版本>.zip` 提供（CLI/MCP/Agent zip 均不包含模型）
+- 默认使用 DirectML（GPU）加速推理；DirectML 不可用或初始化失败时自动回退 CPU
+- OCR 模型支持 `mobile`（快速，默认）与 `server`（高精度）两档精度，均支持中文与英文界面文字
 
 ## 模型文件
 
@@ -222,34 +222,44 @@ Models/
 ├─ icon_detect_v3.onnx
 ├─ icon_detect_v3.json
 ├─ LICENSE-icon_detect_v3.txt
-└─ README.md
+├─ README.md
+└─ ocr/
+   ├─ ch_PP-OCRv4_det_infer.onnx              # mobile 文本检测（默认）
+   ├─ ch_PP-OCRv4_rec_infer.onnx              # mobile 文本识别（默认）
+   ├─ ch_PP-OCRv4_det_server_infer.onnx       # server 高精度文本检测
+   ├─ ch_PP-OCRv4_rec_server_infer.onnx       # server 高精度文本识别
+   ├─ ch_ppocr_mobile_v2.0_cls_infer.onnx     # 方向分类（共用）
+   ├─ ppocr_keys_v1.txt                       # 字符表回退文件
+   ├─ LICENSE-PaddleOCR.txt
+   ├─ LICENSE-RapidOCR.txt
+   └─ README.md
 ```
 
-将模型 zip 解压到 `lingo-cli.exe` 与 `SKILL.md` 所在目录即可自动查找 `Models\icon_detect_v3.onnx`。也可以通过以下方式指定：
+将模型 zip 解压到 `lingo-cli.exe` 与 `SKILL.md` 所在目录即可自动查找 `Models\icon_detect_v3.onnx` 与 `Models\ocr\*`。也可以通过以下方式指定：
 
-- JSON 顶层或步骤字段 `model`
-- 环境变量 `LINGO_ICON_MODEL`
-- `settings.json` 的 `elementModelPath`
-- 放到应用数据目录：`%APPDATA%\LingoControl\Models\icon_detect_v3.onnx`
+- JSON `vision`（步骤内可覆盖）：`model` / `elementModel`、`ocrModelTier`、`ocrModelDirectory`、`backend`、`inferenceCacheIdleMinutes`
+- 环境变量：`LINGO_ICON_MODEL`、`LINGO_OCR_MODEL_DIR`、`LINGO_OCR_TIER`
+- `settings.json`：`elementModelPath`、`ocrModelDirectory`、`ocrModelTier`
+- 放到应用数据目录：`%APPDATA%\LingoControl\Models\icon_detect_v3.onnx` 与 `%APPDATA%\LingoControl\Models\ocr\*`
 
 ## 部署步骤
 
-以下以发布包 `1.3.5`、部署目录 `D:\LingoCLI` 为例：
+以下以发布包 `1.4.0`、部署目录 `D:\LingoCLI` 为例：
 
 1. 从 GitHub Release 下载 `lingo-cli-<版本>.zip` 和 `lingo-models-<版本>.zip`。
 2. 解压 CLI zip。CLI zip 内包含一个顶层目录 `lingo-cli-<版本>\`，确保最终的 `lingo-cli.exe`、`SKILL.md` 等文件位于部署目录中：
 
 ```powershell
 New-Item -ItemType Directory -Force D:\LingoCLI | Out-Null
-Expand-Archive .\lingo-cli-1.3.5.zip -DestinationPath D:\LingoCLI -Force
-Move-Item D:\LingoCLI\lingo-cli-1.3.5\* D:\LingoCLI -Force
-Remove-Item D:\LingoCLI\lingo-cli-1.3.5 -Recurse -Force
+Expand-Archive .\lingo-cli-1.4.0.zip -DestinationPath D:\LingoCLI -Force
+Move-Item D:\LingoCLI\lingo-cli-1.4.0\* D:\LingoCLI -Force
+Remove-Item D:\LingoCLI\lingo-cli-1.4.0 -Recurse -Force
 ```
 
-3. 将模型包解压到 `SKILL.md`（以及 `lingo-cli.exe`）所在的目录。模型包内自带 `Models\` 顶层目录，解压后应得到 `Models\icon_detect_v3.onnx`：
+3. 将模型包解压到 `SKILL.md`（以及 `lingo-cli.exe`）所在的目录。模型包内自带 `Models\` 顶层目录，解压后应得到 `Models\icon_detect_v3.onnx` 与 `Models\ocr\` 下的 OCR 模型：
 
 ```powershell
-Expand-Archive .\lingo-models-1.3.5.zip -DestinationPath D:\LingoCLI -Force
+Expand-Archive .\lingo-models-1.4.0.zip -DestinationPath D:\LingoCLI -Force
 ```
 
 4. 验证部署环境与模型状态：
@@ -280,8 +290,11 @@ CLI 会读取数据目录中的 `settings.json`（默认 `%APPDATA%\LingoControl
 
 | 字段 | 默认值 | 说明 |
 | --- | --- | --- |
-| `elementModelPath` | `""` | 模型路径；空则自动搜索 `Models` 目录 |
-| `useDirectML` | `true` | 是否优先使用 DirectML |
+| `elementModelPath` | `""` | 元素识别模型路径；空则自动搜索 `Models` 目录 |
+| `ocrModelTier` | `"mobile"` | PP-OCR 精度档位：`mobile`（快速，默认）/ `server`（高精度） |
+| `ocrModelDirectory` | `""` | PP-OCR 模型目录；空则搜索 `Models\ocr`，需包含所选档位 det/rec 与共用 cls 模型 |
+| `inferenceCacheIdleMinutes` | `60` | 推理模型会话空闲回收时间（分钟）：最后一次推理调用后计时，`0` 表示不清理缓存 |
+| `useDirectML` | `true` | 是否优先使用 DirectML（GPU 优先，失败自动回退 CPU） |
 | `elementDetectionBackend` | `"auto"` | `auto` / `cpu` / `directml` |
 | `elementConfidenceThreshold` | `0.25` | 元素置信度阈值 |
 | `elementNmsIouThreshold` | `0.45` | NMS IoU 阈值 |
@@ -292,14 +305,15 @@ CLI 会读取数据目录中的 `settings.json`（默认 `%APPDATA%\LingoControl
 | `elementCacheMaxFiles` | `1000` | 元素缓存最大记录数（1–1000000） |
 | `ocrCacheEnabled` | `true` | OCR 磁盘缓存开关 |
 | `ocrCacheMaxFiles` | `1000` | OCR 缓存最大记录数（1–1000000） |
-| `ocrDefaultLanguage` | `""` | 默认 OCR 语言；空或 `auto` 使用系统语言 |
+| `ocrDefaultLanguage` | `""` | 默认 OCR 语言；空或 `auto` 自动识别（PP-OCRv4 ch 支持中文与英文） |
 
 缓存说明：
 
 - 元素缓存位于 `<缓存根目录>\<两位分片>\<key>.json`；OCR 缓存位于 `<缓存根目录>\ocr\<两位分片>\<key>.json`，两者独立清理、互不干扰。
-- 元素缓存键包含图片像素内容 SHA-256、区域/整图尺寸、模型路径/修改时间/大小、sidecar、后端与检测参数；OCR 缓存键包含区域像素 SHA-256、区域/整图尺寸与语言标签。
+- 元素缓存键包含图片像素内容 SHA-256、区域/整图尺寸、模型路径/修改时间/大小、sidecar、后端与检测参数；OCR 缓存键包含区域像素 SHA-256、区域/整图尺寸、语言标签、精度档位、模型文件指纹与推理后端。
 - 仅保存识别结果 JSON，不保存图片；超出记录数上限时按最近写入时间清理旧记录。
-- 环境变量 `LINGO_ELEMENT_CACHE_DIR` 可覆盖缓存目录，`LINGO_ICON_MODEL` 可覆盖模型路径；JSON 的 `cacheDir` / `model` / `noCache` 仅作用于本次动作链。
+- 元素识别与 OCR 共用的 ONNX Runtime 模型会话缓存（DirectML/CPU）在最后一次推理调用后空闲超过 `inferenceCacheIdleMinutes`（默认 60 分钟）自动释放；设为 `0` 可保持模型常驻不清理。CLI 每次进程退出会自然释放，MCP 常驻进程按该时间自动回收。
+- 环境变量 `LINGO_ELEMENT_CACHE_DIR` 可覆盖缓存目录，`LINGO_ICON_MODEL` 可覆盖元素模型路径，`LINGO_OCR_MODEL_DIR` / `LINGO_OCR_TIER` 可覆盖 OCR 模型目录/精度档位；JSON 的 `cacheDir` / `model` / `ocrModelTier` / `noCache` 仅作用于本次动作链。
 
 ## 从源码构建与测试
 
@@ -328,7 +342,7 @@ CLI zip 含 `lingo-cli.exe`、.NET 运行库、ONNX Runtime 原生库与 `SKILL.
 
 ## 推荐 LLM Agent 工作流
 
-1. 不确定环境时先运行包含 `{ "action": "info" }` 的动作链，检查 `ocrLanguages`、`modelAvailable` 与 `screens[]`。
+1. 不确定环境时先运行包含 `{ "action": "info" }` 的动作链，检查 `ocrLanguages`、`ocrModelAvailable`、`ocrModelTier`、`modelAvailable` 与 `screens[]`。
 2. 需要感知界面时，在动作链中使用 `screenshot`、`ocr`、`find-text`、`elements`、`find-element` 或 `analyze`；本地图片使用 `image` 字段，实时截屏使用 `screen`/`region`/窗口选择器。
 3. 解析步骤结果：OCR 定位用 `lines[].centerX/centerY` 或 `words[].centerX/centerY`；元素定位用 `elements[].centerX/centerY` 或 `elements[].screenCenterX/screenCenterY`；`find-text` / `find-element` 返回的 `screenCenterX/screenCenterY` 可直接用于后续 `click`。
 4. 将识别、决策与操作合并为一条动作链一次执行；可先用顶层 `dryRun: true` 预演，再正常执行。
@@ -336,12 +350,12 @@ CLI zip 含 `lingo-cli.exe`、.NET 运行库、ONNX Runtime 原生库与 `SKILL.
 
 ## 常见问题
 
-- **模型缺失**：CLI zip 不包含模型。将 `lingo-models-<版本>.zip` 解压到同一目录，或在 JSON 中使用 `model` / `LINGO_ICON_MODEL` / `settings.json` 的 `elementModelPath` 指定；仅 OCR 动作不受影响。
-- **OCR 语言不可用**：通过 `info` 动作查看 `ocrLanguages[]`；在 Windows 设置 → 时间和语言 → 语言和区域安装对应语言及“光学字符识别”功能，或省略 `language` 使用系统默认。
+- **模型缺失**：CLI/MCP/Agent zip 均不包含模型。将 `lingo-models-<版本>.zip` 解压到程序目录（会得到 `Models\icon_detect_v3.onnx` 与 `Models\ocr\`），或在 JSON `vision` 中使用 `model` / `ocrModelDirectory`、环境变量 `LINGO_ICON_MODEL` / `LINGO_OCR_MODEL_DIR`、`settings.json` 的 `elementModelPath` / `ocrModelDirectory` 指定。`info` 动作会返回 `modelAvailable`、`ocrModelAvailable`、`ocrModelDirectory` 与 `ocrModelError` 便于诊断。
+- **OCR 语言/精度**：PP-OCRv4 ch 模型支持中文与英文标签（`zh-Hans-CN`、`zh-CN`、`en-US`、`en-GB`），通过 `info` 查看 `ocrLanguages[]`；默认 `ocrModelTier: "mobile"` 快速，需要更高精度可在 `vision` 或 MCP 设置界面切换为 `server`。
 - **元素识别较慢/内存高**：降低 `inputSize`（如 640）或使用 `region`；高分辨率桌面推荐 960 与 DirectML。重复识别会命中缓存（`cacheHit: true`）；可用 `cacheDir` 指定缓存目录或 `noCache: true` 临时关闭。
 - **截屏失败/黑屏或无法点击输入**：请在已解锁的交互式桌面会话中运行；锁屏/安全桌面（`LockApp` / `LogonUI`）下 Windows 会阻止模拟鼠标键盘，`info` 动作会返回 `secureDesktop: true` 与 `foregroundWindow` 便于诊断，`focus`/`click`/`type` 等动作会返回明确错误。多显示器可通过 `info` 查看 `screens[]` 后在动作中使用 `screen`。使用 `launch` 打开界面时建议同时指定 `waitProcess`/`waitTitle`，动作会自动聚焦等待到的窗口（可用 `focus: false` 关闭）。
 - **图片格式**：支持 PNG/JPEG/BMP/GIF/TIFF；最大 200,000,000 像素；输出 UTF-8 JSON。
-- **模型许可**：`icon_detect_v3` 来自 Microsoft OmniParser v2，MIT License；许可文本随模型包提供。
+- **模型许可**：`icon_detect_v3` 来自 Microsoft OmniParser v2，MIT License；PP-OCRv4 模型来自 PaddleOCR / RapidOCR Model Zoo，Apache License 2.0；许可文本随模型包提供。
 
 ## MCP 服务（lingo-mcp）
 
@@ -349,7 +363,7 @@ CLI zip 含 `lingo-cli.exe`、.NET 运行库、ONNX Runtime 原生库与 `SKILL.
 
 MCP 版本提供：
 
-- WPF + WPF UI（Fluent）设置界面，支持 PerMonitorV2 DPI 自适应：绑定 IP、端口、Basic 认证用户名/Token、数据目录、OCR/元素识别缓存开关、开机自启、自动更新；关闭窗口后最小化到托盘继续运行
+- WPF + WPF UI（Fluent）设置界面，支持 PerMonitorV2 DPI 自适应：绑定 IP、端口、Basic 认证用户名/Token、数据目录、OCR 精度档位/模型目录、元素模型文件、推理后端（默认 DirectML GPU 优先并自动回退 CPU）、推理缓存空闲回收时间、OCR/元素识别缓存开关、开机自启、自动更新；关闭窗口后最小化到托盘继续运行
 - 绑定地址可选 `127.0.0.1`（本地 IPv4）、`::1`（本地 IPv6）、`0.0.0.0` / `::`（所有网卡），以及自动枚举的系统当前 IPv4/IPv6 地址
 - Basic 认证：默认开启，用户名默认 `lingo`，Token 可一键随机生成/复制；同时兼容 `Authorization: Bearer <token>`
 - 托盘常驻运行，关闭设置窗口后服务继续在后台运行
@@ -390,6 +404,11 @@ lingo-mcp.exe --headless --config C:\path\to\mcp.json --data-dir D:\LingoData
 | `dataDirectory` | `""` | 数据目录；空表示 `%APPDATA%\LingoControl` |
 | `ocrCacheEnabled` | `true` | 是否开启 OCR 磁盘缓存 |
 | `elementCacheEnabled` | `true` | 是否开启元素识别磁盘缓存 |
+| `ocrModelTier` | `"mobile"` | PP-OCR 精度档位：`mobile`（默认）/ `server` |
+| `ocrModelDirectory` | `""` | OCR 模型目录；空则自动搜索 `Models\ocr` |
+| `elementModelPath` | `""` | 元素识别 ONNX 模型路径；空则自动搜索 `Models\icon_detect_v3.onnx` |
+| `inferenceBackend` | `"auto"` | 共用推理后端：`auto`（DirectML GPU 优先，自动回退 CPU）/ `directml` / `cpu` |
+| `inferenceCacheIdleMinutes` | `60` | 推理模型会话空闲回收分钟数；`0` 表示不清理模型缓存 |
 | `autoStart` | `false` | 是否写入当前用户开机自启 |
 | `autoUpdate` | `true` | 是否启动后台自动检查并安装更新 |
 | `startServerOnLaunch` | `true` | 打开程序时是否自动启动 MCP 服务 |
@@ -397,10 +416,10 @@ lingo-mcp.exe --headless --config C:\path\to\mcp.json --data-dir D:\LingoData
 
 数据目录中会维护：
 
-- `settings.json`：CLI/MCP 共用的识别与缓存设置；MCP 会将界面上的 OCR/元素缓存开关合并写入，默认两者均为 `true`
+- `settings.json`：CLI/MCP 共用的识别与缓存设置；MCP 会将界面上的 OCR/元素模型、精度档位、推理后端/空闲回收与缓存开关合并写入
 - `element-cache\`：元素识别磁盘缓存；OCR 缓存在 `element-cache\ocr\`
 - `logs\`：服务与更新日志
-- `Models\`：可选模型目录（程序目录与数据目录的 `Models\icon_detect_v3.onnx` 都会被查找）
+- `Models\`：可选模型目录（程序目录与数据目录的 `Models\icon_detect_v3.onnx` 与 `Models\ocr\` 都会被查找）
 
 ### 认证与绑定安全
 
@@ -468,7 +487,7 @@ GET  http://127.0.0.1:8765/health
   "result": {
     "protocolVersion": "2025-03-26",
     "capabilities": { "tools": { "listChanged": false } },
-    "serverInfo": { "name": "lingo-mcp", "version": "1.3.5" },
+    "serverInfo": { "name": "lingo-mcp", "version": "1.4.0" },
     "instructions": "lingo-mcp runs Windows local visual GUI automation action chains. Call lingo_run_chain with the same JSON object accepted by lingo-cli (steps is required). ..."
   }
 }

@@ -4,6 +4,7 @@ using System.Windows;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Threading;
+using LingoControl.Core;
 using Microsoft.Win32;
 using Color = System.Windows.Media.Color;
 using Clipboard = System.Windows.Clipboard;
@@ -82,6 +83,11 @@ public partial class SettingsWindow : Wpf.Ui.Controls.FluentWindow
             DataDirBox.Text = settings.DataDirectory;
             OcrCacheCheck.IsChecked = settings.OcrCacheEnabled;
             ElementCacheCheck.IsChecked = settings.ElementCacheEnabled;
+            SelectComboTag(OcrTierCombo, settings.OcrModelTier);
+            SelectComboTag(InferenceBackendCombo, settings.InferenceBackend);
+            OcrModelDirBox.Text = settings.OcrModelDirectory;
+            ElementModelPathBox.Text = settings.ElementModelPath;
+            InferenceIdleBox.Text = settings.InferenceCacheIdleMinutes.ToString(CultureInfo.InvariantCulture);
             AutoStartCheck.IsChecked = settings.AutoStart;
             AutoUpdateCheck.IsChecked = settings.AutoUpdate;
         }
@@ -190,6 +196,90 @@ public partial class SettingsWindow : Wpf.Ui.Controls.FluentWindow
         }
     }
 
+    private static void SelectComboTag(System.Windows.Controls.ComboBox combo, string? tag)
+    {
+        string value = (tag ?? string.Empty).Trim();
+        foreach (object item in combo.Items)
+        {
+            if (item is System.Windows.Controls.ComboBoxItem comboItem &&
+                string.Equals(Convert.ToString(comboItem.Tag), value, StringComparison.OrdinalIgnoreCase))
+            {
+                combo.SelectedItem = comboItem;
+                return;
+            }
+        }
+
+        if (combo.Items.Count > 0)
+        {
+            combo.SelectedIndex = 0;
+        }
+    }
+
+    private static string SelectedComboTag(System.Windows.Controls.ComboBox combo, string fallback)
+    {
+        return combo.SelectedItem is System.Windows.Controls.ComboBoxItem item && item.Tag is not null
+            ? Convert.ToString(item.Tag) ?? fallback
+            : fallback;
+    }
+
+    private void BrowseOcrModelDirectory_Click(object sender, RoutedEventArgs e)
+    {
+        var dialog = new OpenFolderDialog
+        {
+            Title = "选择 PP-OCR 模型目录（包含 det/rec/cls onnx 文件）",
+        };
+        string current = OcrModelDirBox.Text.Trim();
+        if (!string.IsNullOrWhiteSpace(current) && Directory.Exists(current))
+        {
+            dialog.InitialDirectory = current;
+        }
+        else
+        {
+            string candidate = Path.Combine(AppContext.BaseDirectory, "Models", "ocr");
+            if (Directory.Exists(candidate))
+            {
+                dialog.InitialDirectory = candidate;
+            }
+        }
+
+        if (dialog.ShowDialog(this) == true)
+        {
+            OcrModelDirBox.Text = dialog.FolderName;
+        }
+    }
+
+    private void BrowseElementModel_Click(object sender, RoutedEventArgs e)
+    {
+        var dialog = new Microsoft.Win32.OpenFileDialog
+        {
+            Title = "选择元素识别 ONNX 模型",
+            Filter = "ONNX 模型 (*.onnx)|*.onnx|所有文件 (*.*)|*.*",
+            CheckFileExists = true,
+        };
+        string current = ElementModelPathBox.Text.Trim();
+        if (!string.IsNullOrWhiteSpace(current))
+        {
+            string? dir = Path.GetDirectoryName(current);
+            if (!string.IsNullOrWhiteSpace(dir) && Directory.Exists(dir))
+            {
+                dialog.InitialDirectory = dir;
+            }
+        }
+        else
+        {
+            string candidate = Path.Combine(AppContext.BaseDirectory, "Models");
+            if (Directory.Exists(candidate))
+            {
+                dialog.InitialDirectory = candidate;
+            }
+        }
+
+        if (dialog.ShowDialog(this) == true)
+        {
+            ElementModelPathBox.Text = dialog.FileName;
+        }
+    }
+
     private void BrowseDataDirectory_Click(object sender, RoutedEventArgs e)
     {
         var dialog = new OpenFolderDialog
@@ -242,9 +332,21 @@ public partial class SettingsWindow : Wpf.Ui.Controls.FluentWindow
             TokenBox.Text = settings.AuthToken;
         }
 
+        if (!int.TryParse(InferenceIdleBox.Text.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out int idleMinutes) ||
+            idleMinutes < OnnxInferenceRuntime.MinIdleMinutes || idleMinutes > OnnxInferenceRuntime.MaxIdleMinutes)
+        {
+            error = "推理缓存空闲回收必须是 0 到 " + OnnxInferenceRuntime.MaxIdleMinutes.ToString(CultureInfo.InvariantCulture) + " 之间的整数（0 表示不清理）。";
+            return false;
+        }
+
         settings.DataDirectory = DataDirBox.Text.Trim();
         settings.OcrCacheEnabled = OcrCacheCheck.IsChecked == true;
         settings.ElementCacheEnabled = ElementCacheCheck.IsChecked == true;
+        settings.OcrModelTier = SelectedComboTag(OcrTierCombo, OcrService.DefaultModelTier);
+        settings.InferenceBackend = SelectedComboTag(InferenceBackendCombo, "auto");
+        settings.OcrModelDirectory = OcrModelDirBox.Text.Trim();
+        settings.ElementModelPath = ElementModelPathBox.Text.Trim();
+        settings.InferenceCacheIdleMinutes = idleMinutes;
         settings.AutoStart = AutoStartCheck.IsChecked == true;
         settings.AutoUpdate = AutoUpdateCheck.IsChecked == true;
         return true;

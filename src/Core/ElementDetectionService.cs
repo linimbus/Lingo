@@ -113,6 +113,7 @@ public static class OcrElementFusion
         var words = new List<FusionWord>();
         if (ocr is not null)
         {
+            int lineIndex = 0;
             foreach (OcrLineResult line in ocr.Lines)
             {
                 foreach (OcrWordResult word in line.Words)
@@ -120,9 +121,11 @@ public static class OcrElementFusion
                     string text = word.Text.Trim();
                     if (text.Length > 0)
                     {
-                        words.Add(new FusionWord(text, word.X, word.Y, word.Right, word.Bottom));
+                        words.Add(new FusionWord(text, word.X, word.Y, word.Right, word.Bottom, lineIndex));
                     }
                 }
+
+                lineIndex++;
             }
         }
 
@@ -242,7 +245,10 @@ public static class OcrElementFusion
                 }
             }
 
-            List<FusionWord> selectedWords = selectedWordIndexes.Select(i => words[i]).OrderBy(w => w.X).ToList();
+            List<FusionWord> selectedWords = selectedWordIndexes.Select(i => words[i])
+                .OrderBy(w => w.LineIndex)
+                .ThenBy(w => w.X)
+                .ToList();
             string label = JoinWordTexts(selectedWords);
             int textX = selectedWords.Count > 0 ? selectedWords.Min(w => w.X) : 0;
             int textY = selectedWords.Count > 0 ? selectedWords.Min(w => w.Y) : 0;
@@ -318,7 +324,7 @@ public static class OcrElementFusion
         return c is >= 'a' and <= 'z' or >= 'A' and <= 'Z' or >= '0' and <= '9';
     }
 
-    private sealed record FusionWord(string Text, int X, int Y, int Right, int Bottom)
+    private sealed record FusionWord(string Text, int X, int Y, int Right, int Bottom, int LineIndex)
     {
         public int Width => Right - X;
         public int Height => Bottom - Y;
@@ -506,9 +512,10 @@ public sealed class ElementDetectionService : IDisposable
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
         ct.ThrowIfCancellationRequested();
+        OnnxInferenceRuntime.Configure(settings);
 
         string modelPath = ResolveModelPath(settings.ElementModelPath);
-        string requestedBackend = ResolveRequestedBackend(settings, options);
+        string requestedBackend = OnnxInferenceRuntime.ResolveRequestedBackend(settings, options?.Backend);
         double confidence = Math.Clamp(
             options?.ConfidenceThreshold ?? settings.ElementConfidenceThreshold, 0.01, 0.99);
         double iou = Math.Clamp(options?.NmsIouThreshold ?? settings.ElementNmsIouThreshold, 0.05, 0.95);
@@ -943,63 +950,10 @@ public sealed class ElementDetectionService : IDisposable
         };
     }
 
-    private static string ResolveRequestedBackend(AppSettings settings, ElementDetectionOptions? options)
-    {
-        if (!string.IsNullOrWhiteSpace(options?.Backend))
-        {
-            return NormalizeBackend(options.Backend);
-        }
-
-        if (!settings.UseDirectML)
-        {
-            return "cpu";
-        }
-
-        string configured = NormalizeBackend(settings.ElementDetectionBackend);
-        if (string.Equals(configured, "cpu", StringComparison.Ordinal))
-        {
-            return "cpu";
-        }
-
-        // UseDirectML is enabled (default): prefer DirectML for both auto and directml.
-        return "directml";
-    }
-
-    private static string NormalizeBackend(string? backend)
-    {
-        string value = (backend ?? "auto").Trim().ToLowerInvariant();
-        return value is "cpu" or "directml" ? value : "auto";
-    }
-
     /// <summary>True when the loaded onnxruntime native library exports the DirectML provider entry point.</summary>
     public static bool IsDirectMlAvailable()
     {
-        try
-        {
-            IntPtr handle;
-            if (!NativeLibrary.TryLoad(
-                    "onnxruntime.dll", typeof(ElementDetectionService).Assembly,
-                    DllImportSearchPath.AssemblyDirectory, out handle))
-            {
-                if (!NativeLibrary.TryLoad("onnxruntime", out handle))
-                {
-                    return false;
-                }
-            }
-
-            try
-            {
-                return NativeLibrary.TryGetExport(handle, "OrtSessionOptionsAppendExecutionProvider_DML", out _);
-            }
-            finally
-            {
-                NativeLibrary.Free(handle);
-            }
-        }
-        catch
-        {
-            return false;
-        }
+        return OnnxInferenceRuntime.IsDirectMlAvailable();
     }
 
     public static int NormalizeInputSize(int value)
@@ -1054,14 +1008,14 @@ public sealed class ElementDetectionService : IDisposable
 /// <summary>One ONNX Runtime InferenceSession plus YOLO preprocessing/postprocessing.</summary>
 public sealed class IconDetector : IDisposable
 {
-    private readonly InferenceSession _session;
-    private readonly string _inputName;
-    private readonly string[] _outputNames;
+    private readonly string _modelPath;
+    private readonly string _requestedBackend;
+    private readonly AppLog? _log;
     private readonly ModelConfig _config;
-    private readonly bool _dynamicHeight;
-    private readonly bool _dynamicWidth;
-    private readonly int _fixedInputWidth;
-    private readonly int _fixedInputHeight;
+    private bool _dynamicHeight;
+    private bool _dynamicWidth;
+    private int _fixedInputWidth;
+    private int _fixedInputHeight;
     private readonly object _runLock = new();
     private readonly string _modelName;
     private readonly string _modelVersion;
@@ -1072,10 +1026,6 @@ public sealed class IconDetector : IDisposable
     private byte[]? _pixelBuffer;
     private bool _disposed;
 
-    public string Backend { get; }
-    public string RequestedBackend { get; }
-    public bool BackendFallback { get; }
-
     public IconDetector(string modelPath, string requestedBackend, AppLog? log = null)
     {
         if (!File.Exists(modelPath))
@@ -1083,90 +1033,15 @@ public sealed class IconDetector : IDisposable
             throw new ElementDetectionException($"图标检测模型不存在：{modelPath}");
         }
 
-        RequestedBackend = requestedBackend;
+        _modelPath = modelPath;
+        _requestedBackend = requestedBackend;
+        _log = log;
         _modelName = Path.GetFileName(modelPath);
         string sidecarPath = Path.ChangeExtension(modelPath, ".json");
         _config = ModelConfig.Load(sidecarPath, modelPath);
         _modelVersion = string.IsNullOrWhiteSpace(_config.Version)
             ? ComputeModelHash(modelPath)
             : _config.Version;
-
-        InferenceSession? session = null;
-        string actualBackend = "cpu";
-        bool fallback = false;
-        try
-        {
-            if (requestedBackend is "auto" or "directml")
-            {
-                if (!ElementDetectionService.IsDirectMlAvailable())
-                {
-                    fallback = requestedBackend == "directml";
-                    log?.Warn("Elements", "当前 ONNX Runtime 为 CPU 版，未包含 DirectML 执行提供程序，回退 CPU。");
-                }
-                else
-                {
-                    try
-                    {
-                        using var dmlOptions = CreateSessionOptions();
-                        dmlOptions.AppendExecutionProvider_DML(0);
-                        session = new InferenceSession(modelPath, dmlOptions);
-                        actualBackend = "directml";
-                    }
-                    catch (Exception ex)
-                    {
-                        fallback = true;
-                        log?.Warn("Elements", $"DirectML 初始化失败，回退 CPU：{ex.Message}");
-                    }
-                }
-            }
-
-            if (session is null)
-            {
-                using var cpuOptions = CreateSessionOptions();
-                session = new InferenceSession(modelPath, cpuOptions);
-                actualBackend = "cpu";
-            }
-        }
-        catch (Exception ex) when (ex is not ElementDetectionException)
-        {
-            throw new ElementDetectionException($"加载 ONNX 模型失败（{Path.GetFileName(modelPath)}）：{ex.Message}");
-        }
-
-        _session = session;
-        Backend = actualBackend;
-        BackendFallback = fallback;
-
-        if (_session.InputMetadata.Count == 0 || _session.OutputMetadata.Count == 0)
-        {
-            _session.Dispose();
-            throw new ElementDetectionException("ONNX 模型缺少输入或输出节点。");
-        }
-
-        _inputName = _session.InputMetadata.Keys.First();
-        _outputNames = _session.OutputMetadata.Keys.ToArray();
-        NodeMetadata inputMeta = _session.InputMetadata[_inputName];
-        int[] dims = inputMeta.Dimensions.ToArray();
-        if (dims.Length != 4)
-        {
-            _session.Dispose();
-            throw new ElementDetectionException($"图标检测模型输入必须是 4 维 [N,3,H,W]，实际为 [{string.Join(",", dims)}]。");
-        }
-
-        if (dims[1] > 0 && dims[1] != 3)
-        {
-            _session.Dispose();
-            throw new ElementDetectionException($"图标检测模型输入通道必须为 3（RGB），实际为 {dims[1]}。");
-        }
-
-        _dynamicHeight = dims[2] <= 0;
-        _dynamicWidth = dims[3] <= 0;
-        _fixedInputHeight = dims[2] > 0 ? dims[2] : 0;
-        _fixedInputWidth = dims[3] > 0 ? dims[3] : 0;
-        if (!_dynamicHeight && !_dynamicWidth && (_fixedInputHeight <= 0 || _fixedInputWidth <= 0))
-        {
-            _session.Dispose();
-            throw new ElementDetectionException("无法读取 ONNX 模型固定输入尺寸。");
-        }
     }
 
     public IconDetectionOutput Detect(
@@ -1178,71 +1053,102 @@ public sealed class IconDetector : IDisposable
         {
             ObjectDisposedException.ThrowIf(_disposed, this);
             ct.ThrowIfCancellationRequested();
-            long totalStart = Stopwatch.GetTimestamp();
-            long preStart = totalStart;
-            int size = ElementDetectionService.NormalizeInputSize(requestedInputSize);
-            (int inputW, int inputH) = ResolveInputShape(size);
-            float[] input = Preprocess(frame, inputW, inputH, out double scale, out int padX, out int padY);
-            long preEnd = Stopwatch.GetTimestamp();
-            ct.ThrowIfCancellationRequested();
-            long infStart = preEnd;
-            List<RawDetection> raw = RunRawAndParse(
-                input, inputW, inputH, confidenceThreshold, out int rawCount, ct);
-            long infEnd = Stopwatch.GetTimestamp();
-            ct.ThrowIfCancellationRequested();
-            long postStart = infEnd;
-            List<RawDetection> kept = ApplyNms(raw, nmsIouThreshold, maxDetections);
-            List<DetectedElement> elements = MapToElements(kept, frame, scale, padX, padY);
-            long postEnd = Stopwatch.GetTimestamp();
-            return new IconDetectionOutput
+            OnnxModelLease lease;
+            try
             {
-                Detections = elements,
-                ModelName = _modelName,
-                ModelVersion = _modelVersion,
-                Processing = new ElementDetectionProcessing
+                lease = OnnxInferenceRuntime.Acquire(_modelPath, _requestedBackend, _log, "Elements");
+            }
+            catch (OnnxInferenceException ex)
+            {
+                throw new ElementDetectionException(ex.Message);
+            }
+
+            using (lease)
+            {
+                InferenceSession session = lease.Session;
+                string inputName = ConfigureInputMetadata(session);
+                string[] outputNames = session.OutputMetadata.Keys.ToArray();
+                long totalStart = Stopwatch.GetTimestamp();
+                long preStart = totalStart;
+                int size = ElementDetectionService.NormalizeInputSize(requestedInputSize);
+                (int inputW, int inputH) = ResolveInputShape(size);
+                float[] input = Preprocess(frame, inputW, inputH, out double scale, out int padX, out int padY);
+                long preEnd = Stopwatch.GetTimestamp();
+                ct.ThrowIfCancellationRequested();
+                long infStart = preEnd;
+                List<RawDetection> raw = RunRawAndParse(
+                    session, inputName, outputNames, input, inputW, inputH, confidenceThreshold, out int rawCount, ct);
+                long infEnd = Stopwatch.GetTimestamp();
+                ct.ThrowIfCancellationRequested();
+                long postStart = infEnd;
+                List<RawDetection> kept = ApplyNms(raw, nmsIouThreshold, maxDetections);
+                List<DetectedElement> elements = MapToElements(kept, frame, scale, padX, padY);
+                long postEnd = Stopwatch.GetTimestamp();
+                return new IconDetectionOutput
                 {
-                    Engine = "Microsoft.ML.OnnxRuntime",
-                    Backend = Backend,
-                    RequestedBackend = RequestedBackend,
-                    BackendFallback = BackendFallback,
+                    Detections = elements,
                     ModelName = _modelName,
                     ModelVersion = _modelVersion,
-                    DynamicInput = _dynamicHeight || _dynamicWidth,
-                    InputWidth = inputW,
-                    InputHeight = inputH,
-                    Scale = scale,
-                    PadX = padX,
-                    PadY = padY,
-                    ConfidenceThreshold = confidenceThreshold,
-                    NmsIouThreshold = nmsIouThreshold,
-                    MaxDetections = maxDetections,
-                    RawCandidateCount = rawCount,
-                    AfterNmsCount = kept.Count,
-                    PreprocessMs = ToMs(preStart, preEnd),
-                    InferenceMs = ToMs(infStart, infEnd),
-                    PostprocessMs = ToMs(postStart, postEnd),
-                    DurationMs = ToMs(totalStart, postEnd),
-                },
-            };
+                    Processing = new ElementDetectionProcessing
+                    {
+                        Engine = "Microsoft.ML.OnnxRuntime",
+                        Backend = lease.Backend,
+                        RequestedBackend = lease.RequestedBackend,
+                        BackendFallback = lease.BackendFallback,
+                        ModelName = _modelName,
+                        ModelVersion = _modelVersion,
+                        DynamicInput = _dynamicHeight || _dynamicWidth,
+                        InputWidth = inputW,
+                        InputHeight = inputH,
+                        Scale = scale,
+                        PadX = padX,
+                        PadY = padY,
+                        ConfidenceThreshold = confidenceThreshold,
+                        NmsIouThreshold = nmsIouThreshold,
+                        MaxDetections = maxDetections,
+                        RawCandidateCount = rawCount,
+                        AfterNmsCount = kept.Count,
+                        PreprocessMs = ToMs(preStart, preEnd),
+                        InferenceMs = ToMs(infStart, infEnd),
+                        PostprocessMs = ToMs(postStart, postEnd),
+                        DurationMs = ToMs(totalStart, postEnd),
+                    },
+                };
+            }
         }
     }
 
-    private SessionOptions CreateSessionOptions()
+    private string ConfigureInputMetadata(InferenceSession session)
     {
-        // Keep CPU memory bounded: the default arena/memory-pattern can reserve well over
-        // 2 GB for a YOLOv9-E 960x960 inference, which fails on machines with other apps
-        // and only ~2 GB of remaining commit budget (especially during 4K/5K analysis).
-        return new SessionOptions
+        if (session.InputMetadata.Count == 0 || session.OutputMetadata.Count == 0)
         {
-            GraphOptimizationLevel = GraphOptimizationLevel.ORT_ENABLE_ALL,
-            ExecutionMode = ExecutionMode.ORT_SEQUENTIAL,
-            EnableCpuMemArena = false,
-            EnableMemoryPattern = false,
-            LogSeverityLevel = OrtLoggingLevel.ORT_LOGGING_LEVEL_ERROR,
-        };
+            throw new ElementDetectionException("ONNX 模型缺少输入或输出节点。");
+        }
+
+        string inputName = session.InputMetadata.Keys.First();
+        NodeMetadata inputMeta = session.InputMetadata[inputName];
+        int[] dims = inputMeta.Dimensions.ToArray();
+        if (dims.Length != 4)
+        {
+            throw new ElementDetectionException($"图标检测模型输入必须是 4 维 [N,3,H,W]，实际为 [{string.Join(",", dims)}]。");
+        }
+
+        if (dims[1] > 0 && dims[1] != 3)
+        {
+            throw new ElementDetectionException($"图标检测模型输入通道必须为 3（RGB），实际为 {dims[1]}。");
+        }
+
+        _dynamicHeight = dims[2] <= 0;
+        _dynamicWidth = dims[3] <= 0;
+        _fixedInputHeight = dims[2] > 0 ? dims[2] : 0;
+        _fixedInputWidth = dims[3] > 0 ? dims[3] : 0;
+        if (!_dynamicHeight && !_dynamicWidth && (_fixedInputHeight <= 0 || _fixedInputWidth <= 0))
+        {
+            throw new ElementDetectionException("无法读取 ONNX 模型固定输入尺寸。");
+        }
+
+        return inputName;
     }
-
-
 
     private (int Width, int Height) ResolveInputShape(int requestedSize)
     {
@@ -1257,6 +1163,7 @@ public sealed class IconDetector : IDisposable
     }
 
     private List<RawDetection> RunRawAndParse(
+        InferenceSession session, string inputName, string[] outputNames,
         float[] input, int inputWidth, int inputHeight, float confidence, out int rawCount,
         CancellationToken ct)
     {
@@ -1264,11 +1171,11 @@ public sealed class IconDetector : IDisposable
         try
         {
             var tensor = new DenseTensor<float>(input, new[] { 1, 3, inputHeight, inputWidth });
-            var inputs = new[] { NamedOnnxValue.CreateFromTensor(_inputName, tensor) };
-            using IDisposableReadOnlyCollection<DisposableNamedOnnxValue> results = _session.Run(inputs);
+            var inputs = new[] { NamedOnnxValue.CreateFromTensor(inputName, tensor) };
+            using IDisposableReadOnlyCollection<DisposableNamedOnnxValue> results = session.Run(inputs);
             // Parse while the native output buffers are still alive to avoid copying every
             // output tensor into a managed float[] before decoding.
-            List<RawTensor> outputs = ExtractOutputs(results);
+            List<RawTensor> outputs = ExtractOutputs(results, outputNames);
             ct.ThrowIfCancellationRequested();
             return ParseOutput(outputs, inputWidth, inputHeight, confidence, out rawCount);
         }
@@ -1278,7 +1185,8 @@ public sealed class IconDetector : IDisposable
         }
     }
 
-    private List<RawTensor> ExtractOutputs(IDisposableReadOnlyCollection<DisposableNamedOnnxValue> results)
+    private List<RawTensor> ExtractOutputs(
+        IDisposableReadOnlyCollection<DisposableNamedOnnxValue> results, string[] outputNames)
     {
         var byName = new Dictionary<string, DisposableNamedOnnxValue>(StringComparer.Ordinal);
         foreach (DisposableNamedOnnxValue item in results)
@@ -1286,8 +1194,8 @@ public sealed class IconDetector : IDisposable
             byName[item.Name] = item;
         }
 
-        var outputs = new List<RawTensor>(_outputNames.Length);
-        foreach (string name in _outputNames)
+        var outputs = new List<RawTensor>(outputNames.Length);
+        foreach (string name in outputNames)
         {
             if (!byName.TryGetValue(name, out DisposableNamedOnnxValue? output))
             {
@@ -1823,7 +1731,6 @@ public sealed class IconDetector : IDisposable
             _targetBitmap = null;
             _inputBuffer = null;
             _pixelBuffer = null;
-            _session.Dispose();
         }
     }
 

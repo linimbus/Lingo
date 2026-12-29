@@ -9,6 +9,10 @@ $ErrorActionPreference = "Stop"
 $ProgressPreference = "SilentlyContinue"
 
 $repoRoot = Split-Path -Parent $PSScriptRoot
+if ([string]::IsNullOrWhiteSpace($env:LINGO_OCR_MODEL_DIR)) {
+    $defaultOcrDir = Join-Path $repoRoot "models\ocr"
+    if (Test-Path $defaultOcrDir) { $env:LINGO_OCR_MODEL_DIR = $defaultOcrDir }
+}
 $script:TempDir = Join-Path ([System.IO.Path]::GetTempPath()) ("lingo-mcp-tests-" + [Guid]::NewGuid().ToString("N"))
 $script:Passed = 0
 $script:Failed = 0
@@ -190,6 +194,11 @@ try {
         dataDirectory = $dataDir
         ocrCacheEnabled = $true
         elementCacheEnabled = $true
+        ocrModelTier = "mobile"
+        ocrModelDirectory = ""
+        elementModelPath = ""
+        inferenceBackend = "auto"
+        inferenceCacheIdleMinutes = 60
         autoStart = $false
         autoUpdate = $false
         startServerOnLaunch = $true
@@ -280,6 +289,30 @@ try {
         $settings = Get-Content -Path $settingsPath -Raw -Encoding UTF8 | ConvertFrom-Json
         Assert-Equal $settings.ocrCacheEnabled $true "ocrCacheEnabled"
         Assert-Equal $settings.elementCacheEnabled $true "elementCacheEnabled"
+        Assert-Equal $settings.ocrModelTier "mobile" "ocrModelTier"
+        Assert-Equal $settings.elementDetectionBackend "auto" "elementDetectionBackend"
+        Assert-Equal $settings.useDirectML $true "useDirectML"
+        Assert-Equal $settings.inferenceCacheIdleMinutes 60 "inferenceCacheIdleMinutes"
+        Assert-Equal $settings.elementModelPath "" "elementModelPath"
+    }
+
+    Run-Test "shared_ppocr_chain_works" {
+        $fixture = Join-Path $repoRoot "tests\fixtures\screenshots\login-en.png"
+        if (-not (Test-Path $fixture)) { return }
+        if (-not (Test-Path (Join-Path $repoRoot "models\ocr\ch_PP-OCRv4_det_infer.onnx"))) { return }
+        $call = Invoke-ToolCall -Token $script:Token -Id 6 -Arguments ([ordered]@{
+            compact = $true
+            steps = @(@{
+                action = "ocr"
+                image = $fixture
+                language = "en-US"
+                noCache = $true
+            })
+        })
+        Assert-Equal $call.Tool.isError $false "OCR isError"
+        Assert-Equal $call.Inner.ok $true "OCR ok"
+        Assert-Equal $call.Inner.steps[0].engine "PP-OCRv4" "OCR engine"
+        Assert-True ([string]$call.Inner.steps[0].text -match "LINGO") "OCR text should contain LINGO"
     }
 
     Run-Test "dry_run_visual_chain" {

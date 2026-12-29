@@ -32,9 +32,12 @@ public static partial class Program
               blockDangerousKeys    禁止 Win 键、Alt+F4 等危险组合键
               language / languageTag 默认 OCR 语言
               model                 默认元素检测模型路径
+              ocrModelTier          默认 OCR 精度档位：mobile（默认）/ server
+              ocrModelDirectory     默认 OCR 模型目录（空则搜索 Models\ocr）
+              inferenceCacheIdleMinutes 推理模型空闲回收分钟数（默认 60，0=不清理）
               cacheDir              元素与 OCR 缓存共用根目录
               noCache               禁用元素与 OCR 缓存
-              backend               默认元素检测后端：auto / cpu / directml
+              backend               OCR/元素共用推理后端：auto / cpu / directml
               inputSize             默认元素检测输入尺寸（320-1280，32 的倍数）
               confidence            默认元素置信度阈值（0.01-0.99）
               iou                   默认 NMS IoU 阈值（0.05-0.95）
@@ -64,7 +67,8 @@ public static partial class Program
               查找元素: label/text/type 至少一个，其余同元素检测
               综合识别: analyze 支持 image（本地图片）或 screen/region/window 选择器；
                 ocr/elements/fusion 控制输出（默认 OCR + 元素融合），其余参数同 OCR/元素检测
-              环境信息: info 返回 version、ocrLanguages、screens、virtualScreen、模型与缓存状态
+              环境信息: info 返回 version、ocrLanguages、ocrModelTier、ocrModelAvailable、
+                推理缓存配置与命中状态、screens、virtualScreen、元素模型与缓存状态
 
             坐标说明:
               视觉类动作（screenshot/ocr/find-text/elements/find-element/analyze）
@@ -76,14 +80,19 @@ public static partial class Program
 
             缓存说明:
               元素结果按像素内容、模型和检测参数生成 SHA-256 指纹持久化；OCR 结果按区域
-              像素、几何与语言持久化到同一缓存根目录的 ocr 子目录。重复输入命中缓存时
-              直接返回（cacheHit=true）。可用 cacheDir、settings.json 的
-              elementCacheDirectory 或环境变量 LINGO_ELEMENT_CACHE_DIR 配置缓存目录。
+              像素、几何、语言、精度档位、模型指纹与后端持久化到同一缓存根目录的 ocr
+              子目录。重复输入命中缓存时直接返回（cacheHit=true）。可用 cacheDir、
+              settings.json 的 elementCacheDirectory 或环境变量 LINGO_ELEMENT_CACHE_DIR
+              配置缓存目录。OCR/元素 ONNX Runtime 会话按最后一次推理调用后空闲
+              inferenceCacheIdleMinutes 分钟回收（默认 60，0 表示不清理）。
 
             模型说明:
-              本工具不内置 icon_detect_v3.onnx。请将模型放到 lingo-cli.exe 同级
-              Models\icon_detect_v3.onnx，或使用 JSON 的 model、settings.json 的
-              elementModelPath、环境变量 LINGO_ICON_MODEL 指定。仅 OCR 不需要模型。
+              OCR 使用 PP-OCRv4 多精度 ONNX 模型（Models\ocr\*，mobile/server），
+              元素识别使用 icon_detect_v3.onnx，两者统一随模型包提供且共用推理后端。
+              元素模型可使用 JSON 的 model、settings.json 的 elementModelPath、环境变量
+              LINGO_ICON_MODEL 指定；OCR 模型可使用 ocrModelTier / ocrModelDirectory、
+              settings.json 的 ocrModelTier / ocrModelDirectory、环境变量
+              LINGO_OCR_TIER / LINGO_OCR_MODEL_DIR 指定。默认 DirectML GPU 优先并自动回退 CPU。
 
             示例:
               lingo-cli actions.json

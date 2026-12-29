@@ -46,8 +46,20 @@ public sealed class AppSettings
 
     public int OcrCacheMaxFiles { get; set; } = OcrService.DefaultOcrCacheMaxFiles;
 
-    /// <summary>Default OCR language tag used when a command omits language; empty/auto = system profile.</summary>
+    /// <summary>PP-OCR precision tier: mobile (fast/default) or server (high precision).</summary>
+    public string OcrModelTier { get; set; } = "mobile";
+
+    /// <summary>Optional directory containing PP-OCR ONNX models (empty = search Models\ocr folders).</summary>
+    public string OcrModelDirectory { get; set; } = string.Empty;
+
+    /// <summary>Default OCR language tag; PP-OCRv4 ch supports zh + en, empty/auto = auto detect.</summary>
     public string OcrDefaultLanguage { get; set; } = string.Empty;
+
+    /// <summary>
+    /// Idle minutes before cached ONNX Runtime model sessions are released after the last
+    /// inference call. Default 60 minutes; 0 means keep model sessions cached forever.
+    /// </summary>
+    public int InferenceCacheIdleMinutes { get; set; } = OnnxInferenceRuntime.DefaultIdleMinutes;
 
     /// <summary>Optional allow-list of directories for the file action. Empty means user directories excluding protected system paths.</summary>
     public List<string> FileRoots { get; set; } = new();

@@ -372,7 +372,13 @@ public static partial class Program
 
         public AppSettings GetBaseSettings()
         {
-            return _baseSettings ??= LoadSettings();
+            if (_baseSettings is null)
+            {
+                _baseSettings = LoadSettings();
+                OnnxInferenceRuntime.Configure(_baseSettings);
+            }
+
+            return _baseSettings;
         }
 
         public ElementDetectionService GetElementService()
@@ -397,8 +403,9 @@ public static partial class Program
         "dataDir", "dryRun", "output", "compact",
         "delayBetweenMs", "defaultDelayMs",
         "allowActions", "denyActions", "blockDangerousKeys",
-        "language", "languageTag", "model", "cacheDir", "noCache", "cache",
+        "language", "languageTag", "model", "elementModel", "cacheDir", "noCache", "cache",
         "backend", "inputSize", "confidence", "iou", "maxDetections",
+        "ocrModelTier", "ocrTier", "ocrModelDirectory", "inferenceCacheIdleMinutes",
     };
 
     private static void ValidateRootKeys(JsonElement root)
@@ -1942,7 +1949,7 @@ public static partial class Program
     private static AppSettings PrepareVisualSettings(StepArgs step, GuiChainContext context)
     {
         AppSettings settings = context.GetBaseSettings().Clone();
-        string? model = step.GetString("model");
+        string? model = step.GetString("model", "elementModel");
         if (!string.IsNullOrWhiteSpace(model))
         {
             string modelPath = model.Trim().Trim('"');
@@ -1963,6 +1970,31 @@ public static partial class Program
             settings.ElementCacheDirectory = cacheDir.Trim().Trim('"');
         }
 
+        string? ocrTier = step.GetString("ocrModelTier", "ocrTier");
+        if (!string.IsNullOrWhiteSpace(ocrTier))
+        {
+            string normalizedTier = ocrTier.Trim().ToLowerInvariant();
+            if (normalizedTier is not ("mobile" or "server" or "auto" or "high" or "accurate"))
+            {
+                throw new CliUsageException($"{step.Context}: ocrModelTier 只能是 mobile 或 server。");
+            }
+
+            settings.OcrModelTier = OcrService.NormalizeModelTier(normalizedTier);
+        }
+
+        string? ocrModelDirectory = step.GetString("ocrModelDirectory", "ocrModelDir");
+        if (!string.IsNullOrWhiteSpace(ocrModelDirectory))
+        {
+            settings.OcrModelDirectory = ocrModelDirectory.Trim().Trim('"');
+        }
+
+        int? idleMinutes = step.GetInt("inferenceCacheIdleMinutes", 0, OnnxInferenceRuntime.MaxIdleMinutes);
+        if (idleMinutes.HasValue)
+        {
+            settings.InferenceCacheIdleMinutes = idleMinutes.Value;
+            OnnxInferenceRuntime.ConfigureIdleMinutes(idleMinutes.Value);
+        }
+
         if (step.GetBool("noCache") || !step.GetBool("cache", true))
         {
             settings.ElementCacheEnabled = false;
@@ -1979,6 +2011,10 @@ public static partial class Program
             }
 
             settings.ElementDetectionBackend = backend;
+            if (backend == "directml")
+            {
+                settings.UseDirectML = true;
+            }
         }
 
         int? inputSize = step.GetInt("inputSize", 320, 1280);
@@ -3160,6 +3196,17 @@ public static partial class Program
             modelError = ex.Message;
         }
 
+        OcrModelFiles? ocrModels = null;
+        string? ocrModelError = null;
+        try
+        {
+            ocrModels = OcrService.ResolveModelFiles(settings);
+        }
+        catch (OcrException ex)
+        {
+            ocrModelError = ex.Message;
+        }
+
         string? cacheDirectory = null;
         string? cacheError = null;
         try
@@ -3224,6 +3271,17 @@ public static partial class Program
             ["elementCacheDirectory"] = cacheDirectory,
             ["elementCacheDefaultDirectory"] = ElementDetectionService.DefaultElementCacheDirectory,
             ["elementCacheMaxFiles"] = settings.ElementCacheMaxFiles,
+            ["ocrEngine"] = OcrService.EngineName,
+            ["ocrModelTier"] = ocrModels?.Tier ?? OcrService.NormalizeModelTier(settings.OcrModelTier),
+            ["ocrModelAvailable"] = ocrModels is not null,
+            ["ocrModelDirectory"] = ocrModels?.Directory,
+            ["ocrModelError"] = ocrModelError,
+            ["ocrDetModelPath"] = ocrModels?.DetModelPath,
+            ["ocrRecModelPath"] = ocrModels?.RecModelPath,
+            ["ocrClsModelPath"] = ocrModels?.ClsModelPath,
+            ["ocrDictionaryPath"] = ocrModels?.DictionaryPath,
+            ["inferenceCacheIdleMinutes"] = settings.InferenceCacheIdleMinutes,
+            ["inferenceCachedSessionCount"] = OnnxInferenceRuntime.CachedSessionCount,
             ["ocrCacheEnabled"] = settings.OcrCacheEnabled,
             ["ocrCacheMaxFiles"] = settings.OcrCacheMaxFiles,
             ["ocrCacheDirectory"] = cacheDirectory is null ? null : OcrService.GetOcrCacheDirectory(settings),

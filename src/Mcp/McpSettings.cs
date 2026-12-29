@@ -28,6 +28,21 @@ public sealed class McpSettings
 
     public bool ElementCacheEnabled { get; set; } = true;
 
+    /// <summary>PP-OCR precision model tier: mobile (fast/default) or server (high precision).</summary>
+    public string OcrModelTier { get; set; } = OcrService.DefaultModelTier;
+
+    /// <summary>Optional custom PP-OCR model directory; empty searches Models\ocr.</summary>
+    public string OcrModelDirectory { get; set; } = string.Empty;
+
+    /// <summary>Optional custom icon/element ONNX model path; empty searches icon_detect_v3.onnx.</summary>
+    public string ElementModelPath { get; set; } = string.Empty;
+
+    /// <summary>Shared ONNX Runtime backend preference: auto (DirectML with CPU fallback), cpu, or directml.</summary>
+    public string InferenceBackend { get; set; } = "auto";
+
+    /// <summary>Idle minutes before cached inference sessions are released; 0 keeps them cached.</summary>
+    public int InferenceCacheIdleMinutes { get; set; } = OnnxInferenceRuntime.DefaultIdleMinutes;
+
     public bool AutoStart { get; set; } = false;
 
     public bool AutoUpdate { get; set; } = true;
@@ -48,6 +63,11 @@ public sealed class McpSettings
             DataDirectory = DataDirectory,
             OcrCacheEnabled = OcrCacheEnabled,
             ElementCacheEnabled = ElementCacheEnabled,
+            OcrModelTier = OcrModelTier,
+            OcrModelDirectory = OcrModelDirectory,
+            ElementModelPath = ElementModelPath,
+            InferenceBackend = InferenceBackend,
+            InferenceCacheIdleMinutes = InferenceCacheIdleMinutes,
             AutoStart = AutoStart,
             AutoUpdate = AutoUpdate,
             StartServerOnLaunch = StartServerOnLaunch,
@@ -218,6 +238,41 @@ public sealed class McpSettingsStore
             changed = true;
         }
 
+        string ocrTier = OcrService.NormalizeModelTier(settings.OcrModelTier);
+        if (!string.Equals(settings.OcrModelTier, ocrTier, StringComparison.Ordinal))
+        {
+            settings.OcrModelTier = ocrTier;
+            changed = true;
+        }
+
+        string ocrDir = (settings.OcrModelDirectory ?? string.Empty).Trim().Trim('"');
+        if (!string.Equals(settings.OcrModelDirectory, ocrDir, StringComparison.Ordinal))
+        {
+            settings.OcrModelDirectory = ocrDir;
+            changed = true;
+        }
+
+        string elementModel = (settings.ElementModelPath ?? string.Empty).Trim().Trim('"');
+        if (!string.Equals(settings.ElementModelPath, elementModel, StringComparison.Ordinal))
+        {
+            settings.ElementModelPath = elementModel;
+            changed = true;
+        }
+
+        string backend = OnnxInferenceRuntime.NormalizeBackend(settings.InferenceBackend);
+        if (!string.Equals(settings.InferenceBackend, backend, StringComparison.Ordinal))
+        {
+            settings.InferenceBackend = backend;
+            changed = true;
+        }
+
+        int idle = OnnxInferenceRuntime.NormalizeIdleMinutes(settings.InferenceCacheIdleMinutes);
+        if (settings.InferenceCacheIdleMinutes != idle)
+        {
+            settings.InferenceCacheIdleMinutes = idle;
+            changed = true;
+        }
+
         return changed;
     }
 
@@ -260,15 +315,21 @@ public sealed class McpSettingsStore
         cli.OcrCacheEnabled = settings.OcrCacheEnabled;
         cli.ElementCacheDirectory ??= string.Empty;
         cli.OcrDefaultLanguage ??= string.Empty;
-        cli.ElementDetectionBackend = string.IsNullOrWhiteSpace(cli.ElementDetectionBackend)
-            ? "auto"
-            : cli.ElementDetectionBackend;
+        cli.ElementModelPath = (settings.ElementModelPath ?? string.Empty).Trim();
+        cli.OcrModelTier = OcrService.NormalizeModelTier(settings.OcrModelTier);
+        cli.OcrModelDirectory = (settings.OcrModelDirectory ?? string.Empty).Trim();
+        cli.InferenceCacheIdleMinutes = OnnxInferenceRuntime.NormalizeIdleMinutes(settings.InferenceCacheIdleMinutes);
+        string backend = OnnxInferenceRuntime.NormalizeBackend(settings.InferenceBackend);
+        cli.ElementDetectionBackend = backend;
+        cli.UseDirectML = backend != "cpu";
         cli.ElementMaxDetections = Math.Clamp(cli.ElementMaxDetections, 1, 300);
         cli.ElementInputSize = ElementDetectionService.NormalizeInputSize(cli.ElementInputSize);
         cli.ElementConfidenceThreshold = Math.Clamp(cli.ElementConfidenceThreshold, 0.01, 0.99);
         cli.ElementNmsIouThreshold = Math.Clamp(cli.ElementNmsIouThreshold, 0.05, 0.95);
         cli.ElementCacheMaxFiles = ElementDetectionService.NormalizeElementCacheMaxFiles(cli.ElementCacheMaxFiles);
         cli.OcrCacheMaxFiles = OcrService.NormalizeOcrCacheMaxFiles(cli.OcrCacheMaxFiles);
+
+        OnnxInferenceRuntime.ConfigureIdleMinutes(cli.InferenceCacheIdleMinutes);
 
         string json = JsonSerializer.Serialize(cli, JsonDefaults.Options);
         string settingsPath = AppPaths.SettingsFile;

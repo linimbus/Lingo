@@ -2,20 +2,19 @@ using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
+using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using LingoControl.App;
-using Windows.Globalization;
-using Windows.Graphics.Imaging;
-using Windows.Media.Ocr;
-using Windows.Security.Cryptography;
+using Microsoft.ML.OnnxRuntime;
+using Microsoft.ML.OnnxRuntime.Tensors;
 
 namespace LingoControl.Core;
 
-/// <summary>An actionable OCR error (missing language pack, Windows OCR failure, invalid query …).</summary>
+/// <summary>An actionable OCR error (missing model, invalid input, inference failure …).</summary>
 public sealed class OcrException : Exception
 {
     public OcrException(string message) : base(message)
@@ -67,6 +66,18 @@ public sealed record OcrProcessingInfo
     public required string Preprocess { get; init; }
     public required int MaxImageDimension { get; init; }
     public required long DurationMs { get; init; }
+
+    /// <summary>Inference backend telemetry shared with element detection.</summary>
+    public string Backend { get; init; } = "cpu";
+    public string RequestedBackend { get; init; } = "directml";
+    public bool BackendFallback { get; init; }
+    public string ModelTier { get; init; } = "mobile";
+    public string DetModel { get; init; } = string.Empty;
+    public string RecModel { get; init; } = string.Empty;
+    public string ClsModel { get; init; } = string.Empty;
+    public long DetDurationMs { get; init; }
+    public long RecDurationMs { get; init; }
+    public int DetectedLineCount { get; init; }
 }
 
 public sealed record OcrResultData
@@ -96,6 +107,17 @@ public sealed record OcrResultData
 
     /// <summary>Screen capture metadata when the input came from a live screenshot.</summary>
     public ScreenshotInfo? Screenshot { get; init; }
+}
+
+public sealed record OcrModelFiles
+{
+    public required string Tier { get; init; }
+    public required string Directory { get; init; }
+    public required string DetModelPath { get; init; }
+    public required string RecModelPath { get; init; }
+    public required string ClsModelPath { get; init; }
+    public string? DictionaryPath { get; init; }
+    public required string Stamp { get; init; }
 }
 
 public sealed record OcrTextMatch
@@ -308,35 +330,57 @@ public static class OcrTextSearch
 }
 
 /// <summary>
-/// Local high-precision OCR backed by Windows.Media.Ocr.  It works directly on the Lingo
-/// framebuffer (never on a window screenshot), upscales 2× with high-quality bicubic sampling,
-/// tiles very large desktops with overlap and de-duplicates words across tile seams.  If the
-/// colour pass finds no text it retries with grayscale/contrast/auto-invert preprocessing.
+/// PP-OCRv4 text recognition running on the shared ONNX Runtime inference backend.
+/// Supports bundled mobile (fast) and server (high precision) detection/recognition models,
+/// DBNet text detection, 180-degree text direction classification and CTC recognition.
+/// DirectML GPU acceleration is attempted first with automatic CPU fallback, and model sessions
+/// share the idle cache in <see cref="OnnxInferenceRuntime"/>.
 /// </summary>
 public static class OcrService
 {
-    private const double HighPrecisionScale = 2.0;
-    // Huge desktop screenshots (4K/5K/8K) already have large glyphs; using 2x there
-    // multiplies memory/time by four without improving recognition. Scale adaptively so
-    // ordinary desktops keep 2x high precision while 4K+ stay within a sane memory budget.
-    private const long AdaptiveScalePixelThreshold = 8_000_000;
-    private const long HugeScalePixelThreshold = 20_000_000;
-    private const double LargeScreenScale = 1.25;
-    // Windows OCR accepts up to OcrEngine.MaxImageDimension (10000 on current Windows 11), but
-    // very large upscaled bitmaps (e.g. 8000x5760 for a 5K desktop) can exhaust the committed
-    // memory budget on machines with other applications open. Cap each prepared tile at about
-    // 16 megapixels (64 MB BGRA): 1080p/1440p stay single tiles, thin strips keep wide tiles,
-    // and 4K/5K screens use a small number of overlapping tiles with bounded memory.
-    private const int MaxTileSourceDimension = 4000;
-    private const long MaxPreparedTilePixels = 16_000_000;
-    private const int TileOverlapSourcePixels = 240;
+    public const string EngineName = "PP-OCRv4";
+    public const string DefaultModelTier = "mobile";
+    public const string FastModelTier = "mobile";
+    public const string HighPrecisionModelTier = "server";
+
+    public const string MobileDetModelName = "ch_PP-OCRv4_det_infer.onnx";
+    public const string MobileRecModelName = "ch_PP-OCRv4_rec_infer.onnx";
+    public const string ServerDetModelName = "ch_PP-OCRv4_det_server_infer.onnx";
+    public const string ServerRecModelName = "ch_PP-OCRv4_rec_server_infer.onnx";
+    public const string ClsModelName = "ch_ppocr_mobile_v2.0_cls_infer.onnx";
+    public const string DictionaryFileName = "ppocr_keys_v1.txt";
+
+    private const int OcrCacheFormatVersion = 4;
     private const int MaxCacheEntries = 64;
-    private const int OcrCacheFormatVersion = 3;
     private const int OcrDiskCachePruneInterval = 64;
 
     public const int DefaultOcrCacheMaxFiles = 1000;
     public const int MinOcrCacheMaxFiles = 1;
     public const int MaxOcrCacheMaxFiles = 1_000_000;
+
+    // Detection tiling and DBNet parameters (RapidOCR PP-OCRv4 defaults).
+    private const int TileMaxWidth = 1920;
+    private const int TileMaxHeight = 1200;
+    private const int TileOverlapSourcePixels = 160;
+    private const int DetLimitSideLen = 736;
+    private const float DetThresh = 0.3f;
+    private const float DetBoxThresh = 0.5f;
+    private const float DetUnclipRatio = 1.6f;
+    private const int DetMinSize = 3;
+    private const int DetMaxCandidates = 1000;
+
+    // Recognition parameters.
+    private const int ClsImageHeight = 48;
+    private const int ClsImageWidth = 192;
+    private const float ClsThresh = 0.9f;
+    private const int RecImageHeight = 48;
+    private const int RecMinWidth = 320;
+    private const int RecMaxWidth = 4096;
+    private const int RecBatchSize = 6;
+    private const int ClsBatchSize = 16;
+    private const float RecTextScore = 0.5f;
+
+    private static readonly string[] SupportedLanguages = { "zh-Hans-CN", "zh-CN", "en-US", "en-GB" };
 
     private static readonly object CacheLock = new();
     private static readonly Dictionary<string, OcrContent> Cache = new(StringComparer.Ordinal);
@@ -350,6 +394,14 @@ public static class OcrService
         return Math.Clamp(value, MinOcrCacheMaxFiles, MaxOcrCacheMaxFiles);
     }
 
+    public static string NormalizeModelTier(string? tier)
+    {
+        string value = (tier ?? DefaultModelTier).Trim().ToLowerInvariant();
+        return value is HighPrecisionModelTier or "high" or "accurate" or "server"
+            ? HighPrecisionModelTier
+            : FastModelTier;
+    }
+
     /// <summary>OCR cache subdirectory under the configured element cache directory.</summary>
     public static string GetOcrCacheDirectory(AppSettings settings)
     {
@@ -358,17 +410,10 @@ public static class OcrService
 
     public static IReadOnlyList<string> GetAvailableLanguages()
     {
-        try
-        {
-            return OcrEngine.AvailableRecognizerLanguages.Select(l => l.LanguageTag).ToList();
-        }
-        catch
-        {
-            return Array.Empty<string>();
-        }
+        return SupportedLanguages;
     }
 
-    /// <summary>Returns the installed language tag matching the requested tag, or null for auto/missing.</summary>
+    /// <summary>Returns the supported language tag matching the requested tag, or null for auto/unsupported.</summary>
     public static string? ResolveAvailableLanguage(string? requestedLanguage)
     {
         if (string.IsNullOrWhiteSpace(requestedLanguage) ||
@@ -377,15 +422,14 @@ public static class OcrService
             return null;
         }
 
-        IReadOnlyList<string> available = GetAvailableLanguages();
         string requested = requestedLanguage.Trim().Replace('_', '-');
-        return available.FirstOrDefault(tag => string.Equals(tag, requested, StringComparison.OrdinalIgnoreCase))
-            ?? available.FirstOrDefault(tag => tag.StartsWith(requested + "-", StringComparison.OrdinalIgnoreCase))
-            ?? available.FirstOrDefault(tag =>
+        return SupportedLanguages.FirstOrDefault(tag => string.Equals(tag, requested, StringComparison.OrdinalIgnoreCase))
+            ?? SupportedLanguages.FirstOrDefault(tag => tag.StartsWith(requested + "-", StringComparison.OrdinalIgnoreCase))
+            ?? SupportedLanguages.FirstOrDefault(tag =>
                 tag.StartsWith(requested.Split('-')[0] + "-", StringComparison.OrdinalIgnoreCase));
     }
 
-    /// <summary>True when auto/empty or the language (or a regional prefix match) is installed.</summary>
+    /// <summary>True when auto/empty or a PP-OCRv4 Chinese/English language tag is requested.</summary>
     public static bool IsLanguageAvailable(string? requestedLanguage)
     {
         if (string.IsNullOrWhiteSpace(requestedLanguage) ||
@@ -395,6 +439,131 @@ public static class OcrService
         }
 
         return ResolveAvailableLanguage(requestedLanguage) is not null;
+    }
+
+    /// <summary>Resolves the PP-OCR model files for the configured precision tier.</summary>
+    public static OcrModelFiles ResolveModelFiles(AppSettings? settings)
+    {
+        string tier = NormalizeModelTier(
+            FirstNonEmpty(Environment.GetEnvironmentVariable("LINGO_OCR_TIER"), settings?.OcrModelTier));
+        string detName = tier == HighPrecisionModelTier ? ServerDetModelName : MobileDetModelName;
+        string recName = tier == HighPrecisionModelTier ? ServerRecModelName : MobileRecModelName;
+
+        string configuredDir = FirstNonEmpty(
+            Environment.GetEnvironmentVariable("LINGO_OCR_MODEL_DIR"), settings?.OcrModelDirectory).Trim().Trim('"');
+        if (configuredDir.Length > 0)
+        {
+            var explicitDirs = new List<string>();
+            if (Path.IsPathRooted(configuredDir))
+            {
+                explicitDirs.Add(configuredDir);
+            }
+            else
+            {
+                explicitDirs.Add(Path.Combine(AppContext.BaseDirectory, configuredDir));
+                explicitDirs.Add(Path.Combine(AppPaths.DataDirectory, configuredDir));
+                explicitDirs.Add(Path.GetFullPath(configuredDir));
+            }
+
+            foreach (string candidateDir in explicitDirs.Distinct(StringComparer.OrdinalIgnoreCase))
+            {
+                if (!Directory.Exists(candidateDir))
+                {
+                    continue;
+                }
+
+                OcrModelFiles? resolved = TryResolveModelFiles(candidateDir, tier, detName, recName);
+                if (resolved is not null)
+                {
+                    return resolved;
+                }
+
+                throw new OcrException(
+                    $"OCR 模型目录缺少 {tier} 精度模型文件。目录：{candidateDir}，需要 {detName}、{recName}、{ClsModelName}。");
+            }
+
+            throw new OcrException(
+                $"OCR 模型目录不存在：{configuredDir}。请检查 settings.json 的 ocrModelDirectory 或环境变量 LINGO_OCR_MODEL_DIR。");
+        }
+
+        var searchDirs = new List<string>
+        {
+            Path.Combine(AppContext.BaseDirectory, "Models", "ocr"),
+            Path.Combine(AppContext.BaseDirectory, "Models"),
+            Path.Combine(AppPaths.DataDirectory, "Models", "ocr"),
+            Path.Combine(AppPaths.DataDirectory, "Models"),
+        };
+        foreach (string dir in searchDirs.Distinct(StringComparer.OrdinalIgnoreCase))
+        {
+            OcrModelFiles? resolved = TryResolveModelFiles(dir, tier, detName, recName);
+            if (resolved is not null)
+            {
+                return resolved;
+            }
+        }
+
+        throw new OcrException(
+            $"未找到 PP-OCRv4 {tier} 精度 OCR 模型（{detName}、{recName}、{ClsModelName}）。" +
+            "请将模型包解压到程序目录的 Models\\ocr 文件夹、应用数据目录 Models\\ocr，" +
+            "或在 settings.json 中设置 ocrModelDirectory / 环境变量 LINGO_OCR_MODEL_DIR。");
+    }
+
+    private static OcrModelFiles? TryResolveModelFiles(string directory, string tier, string detName, string recName)
+    {
+        if (!Directory.Exists(directory))
+        {
+            return null;
+        }
+
+        string det = Path.Combine(directory, detName);
+        string rec = Path.Combine(directory, recName);
+        string cls = Path.Combine(directory, ClsModelName);
+        if (!File.Exists(det) || !File.Exists(rec) || !File.Exists(cls))
+        {
+            return null;
+        }
+
+        string? dictionary = File.Exists(Path.Combine(directory, DictionaryFileName))
+            ? Path.Combine(directory, DictionaryFileName)
+            : null;
+        string stamp = BuildModelStamp(tier, det, rec, cls, dictionary);
+        return new OcrModelFiles
+        {
+            Tier = tier,
+            Directory = Path.GetFullPath(directory),
+            DetModelPath = Path.GetFullPath(det),
+            RecModelPath = Path.GetFullPath(rec),
+            ClsModelPath = Path.GetFullPath(cls),
+            DictionaryPath = dictionary is null ? null : Path.GetFullPath(dictionary),
+            Stamp = stamp,
+        };
+    }
+
+    private static string BuildModelStamp(
+        string tier, string det, string rec, string cls, string? dictionary)
+    {
+        static string FileStamp(string path)
+        {
+            var info = new FileInfo(path);
+            return $"{info.Length}:{info.LastWriteTimeUtc.Ticks}";
+        }
+
+        return string.Join(
+            "|", tier, FileStamp(det), FileStamp(rec), FileStamp(cls),
+            dictionary is null ? "nodict" : FileStamp(dictionary));
+    }
+
+    private static string FirstNonEmpty(params string?[] values)
+    {
+        foreach (string? value in values)
+        {
+            if (!string.IsNullOrWhiteSpace(value))
+            {
+                return value.Trim();
+            }
+        }
+
+        return string.Empty;
     }
 
     public static Task<OcrResultData> RecognizeAsync(
@@ -407,12 +576,17 @@ public static class OcrService
         string cacheScope, FrameSnapshot frame, string? requestedLanguage, AppSettings? settings,
         CancellationToken ct = default)
     {
-        string langKey = NormalizeLanguageKey(requestedLanguage);
+        AppSettings effective = settings ?? new AppSettings();
+        OnnxInferenceRuntime.Configure(effective);
+        OcrModelFiles models = ResolveModelFiles(effective);
+        string backend = OnnxInferenceRuntime.ResolveRequestedBackend(effective);
+        string language = NormalizeLanguageTag(requestedLanguage);
+        string langKey = language.ToLowerInvariant();
         string cacheKey = string.Join(
             "|", cacheScope, frame.FrameSequence, frame.FullWidth, frame.FullHeight,
-            frame.X, frame.Y, frame.Width, frame.Height, langKey);
+            frame.X, frame.Y, frame.Width, frame.Height, langKey, backend, models.Stamp);
         (OcrContent content, bool cacheHit) = await GetOrRecognizeAsync(
-            cacheKey, frame, requestedLanguage, langKey, settings, ct).ConfigureAwait(false);
+            cacheKey, frame, requestedLanguage, language, langKey, effective, models, backend, ct).ConfigureAwait(false);
         return BuildResult(cacheScope, frame, content, cacheHit);
     }
 
@@ -444,25 +618,41 @@ public static class OcrService
             Fresh = false,
             CapturedAt = DateTime.UtcNow,
         };
-        string langKey = NormalizeLanguageKey(language);
+        AppSettings effective = settings ?? new AppSettings();
+        OnnxInferenceRuntime.Configure(effective);
+        OcrModelFiles models = ResolveModelFiles(effective);
+        string backend = OnnxInferenceRuntime.ResolveRequestedBackend(effective);
+        string resolvedLanguage = NormalizeLanguageTag(language);
+        string langKey = resolvedLanguage.ToLowerInvariant();
         (OcrContent content, bool cacheHit) = await GetOrRecognizeAsync(
-            memoryKey: null, frame, language, langKey, settings, ct).ConfigureAwait(false);
+            memoryKey: null, frame, language, resolvedLanguage, langKey, effective, models, backend, ct).ConfigureAwait(false);
         return BuildResult(string.Empty, frame, content, cacheHit);
     }
 
-    private static string NormalizeLanguageKey(string? requestedLanguage)
+    private static string NormalizeLanguageTag(string? requestedLanguage)
     {
-        return string.IsNullOrWhiteSpace(requestedLanguage) ||
-               string.Equals(requestedLanguage.Trim(), "auto", StringComparison.OrdinalIgnoreCase)
-            ? "auto"
-            : requestedLanguage.Trim().Replace('_', '-').ToLowerInvariant();
+        if (string.IsNullOrWhiteSpace(requestedLanguage) ||
+            string.Equals(requestedLanguage.Trim(), "auto", StringComparison.OrdinalIgnoreCase))
+        {
+            return "zh-Hans-CN";
+        }
+
+        string requested = requestedLanguage.Trim().Replace('_', '-');
+        string? match = ResolveAvailableLanguage(requested);
+        if (match is not null)
+        {
+            return match;
+        }
+
+        // PP-OCRv4 ch models can still recognize Latin/CJK text; keep the requested tag as-is.
+        return requested;
     }
 
     private static async Task<(OcrContent Content, bool CacheHit)> GetOrRecognizeAsync(
-        string? memoryKey, FrameSnapshot frame, string? requestedLanguage, string langKey,
-        AppSettings? settings, CancellationToken ct)
+        string? memoryKey, FrameSnapshot frame, string? requestedLanguage, string resolvedLanguage, string langKey,
+        AppSettings settings, OcrModelFiles models, string backend, CancellationToken ct)
     {
-        bool cacheEnabled = settings is null || settings.OcrCacheEnabled;
+        bool cacheEnabled = settings.OcrCacheEnabled;
         if (memoryKey is not null && cacheEnabled)
         {
             lock (CacheLock)
@@ -487,7 +677,7 @@ public static class OcrService
                 string geometry = string.Join(
                     ",", frame.X, frame.Y, frame.Width, frame.Height, frame.FullWidth, frame.FullHeight);
                 diskKey = HashText(string.Join(
-                    "|", "ocr-v" + OcrCacheFormatVersion, "content", pixelHash, geometry, langKey));
+                    "|", "ocr-v" + OcrCacheFormatVersion, "ppocr", pixelHash, geometry, langKey, backend, models.Stamp));
                 if (TryReadDiskCache(cacheDirectory, diskKey, frame, out OcrContent diskHit))
                 {
                     if (memoryKey is not null)
@@ -509,7 +699,7 @@ public static class OcrService
         ct.ThrowIfCancellationRequested();
         OcrContent content = await RecognizeCoreAsync(
             frame.Bgra, frame.Width, frame.Height, frame.X, frame.Y, frame.FullWidth, frame.FullHeight,
-            requestedLanguage, ct).ConfigureAwait(false);
+            requestedLanguage, resolvedLanguage, settings, models, backend, ct).ConfigureAwait(false);
         if (memoryKey is not null && cacheEnabled)
         {
             RememberMemory(memoryKey, content);
@@ -769,7 +959,7 @@ public static class OcrService
             FullWidth = content.FullWidth,
             FullHeight = content.FullHeight,
             Language = content.Language,
-            Engine = "Windows.Media.Ocr",
+            Engine = EngineName,
             CoordinateSpace = "remote-screen-pixels",
             Processing = content.Processing,
             CacheHit = cacheHit,
@@ -779,7 +969,8 @@ public static class OcrService
 
     private static async Task<OcrContent> RecognizeCoreAsync(
         byte[] bgra, int width, int height, int offsetX, int offsetY, int fullWidth, int fullHeight,
-        string? requestedLanguage, CancellationToken ct)
+        string? requestedLanguage, string resolvedLanguage, AppSettings settings, OcrModelFiles models,
+        string backend, CancellationToken ct)
     {
         long started = Stopwatch.GetTimestamp();
         if (width <= 0 || height <= 0)
@@ -793,299 +984,869 @@ public static class OcrService
         }
 
         ct.ThrowIfCancellationRequested();
-        (OcrEngine engine, string languageTag) = CreateEngine(requestedLanguage);
-        int maxImageDimension = (int)OcrEngine.MaxImageDimension;
-        long pixelCount = (long)width * height;
-        double scale = pixelCount > HugeScalePixelThreshold
-            ? 1.0
-            : pixelCount > AdaptiveScalePixelThreshold
-                ? LargeScreenScale
-                : HighPrecisionScale;
-        string scaleLabel = Math.Abs(scale - HighPrecisionScale) < 0.001
-            ? "2x"
-            : scale.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture) + "x";
-        int maxTileSource = Math.Min(
-            MaxTileSourceDimension,
-            Math.Max(64, (int)Math.Floor(maxImageDimension / scale)));
-        int tileHeight = Math.Min(height, maxTileSource);
-        long sourcePixelBudget = Math.Max(
-            64L * 64L,
-            (long)Math.Floor(MaxPreparedTilePixels / (scale * scale)));
-        int maxWidthByArea = Math.Max(64, (int)(sourcePixelBudget / Math.Max(1, tileHeight)));
-        int tileWidth = Math.Min(width, Math.Min(maxTileSource, maxWidthByArea));
-        List<int> xStarts = BuildTileStarts(width, tileWidth, TileOverlapSourcePixels);
-        List<int> yStarts = BuildTileStarts(height, tileHeight, TileOverlapSourcePixels);
+        using OnnxModelLease detLease = AcquireOcrModel(models.DetModelPath, backend, "det");
+        using OnnxModelLease clsLease = AcquireOcrModel(models.ClsModelPath, backend, "cls");
+        using OnnxModelLease recLease = AcquireOcrModel(models.RecModelPath, backend, "rec");
+        IReadOnlyList<string> characters = ResolveCharacterList(recLease.Session, models.DictionaryPath);
+
+        List<int> xStarts = BuildBalancedTileStarts(width, TileMaxWidth, TileOverlapSourcePixels);
+        List<int> yStarts = BuildBalancedTileStarts(height, TileMaxHeight, TileOverlapSourcePixels);
         int tileCount = xStarts.Count * yStarts.Count;
         bool fallbackUsed = false;
-        string preprocess = $"bicubic-{scaleLabel}-color";
-        var collected = new List<RawWord>();
-        List<RawLine>? singleTileLines = null;
+        long detMs = 0;
+        long recMs = 0;
+        var collected = new List<RawLine>();
 
         foreach (int tileY in yStarts)
         {
-            int tileH = Math.Min(tileHeight, height - tileY);
+            int tileH = Math.Min(TileMaxHeight, height - tileY);
             foreach (int tileX in xStarts)
             {
                 ct.ThrowIfCancellationRequested();
-                int tileW = Math.Min(tileWidth, width - tileX);
+                int tileW = Math.Min(TileMaxWidth, width - tileX);
                 byte[] tile = CropBgra(bgra, width, tileX, tileY, tileW, tileH);
-                byte[] prepared = ScaleBicubic(tile, tileW, tileH, scale, out int preparedW, out int preparedH);
-                TileOcrResult tileResult = await RecognizePreparedAsync(
-                    engine, prepared, preparedW, preparedH, scale, offsetX + tileX, offsetY + tileY,
-                    tileW, tileH, tileX, tileY, width, height, offsetX, offsetY, ct).ConfigureAwait(false);
-
-                if (tileResult.Words.Count == 0)
+                long detStart = Stopwatch.GetTimestamp();
+                List<DetBox> boxes = DetectLines(detLease, tile, tileW, tileH, ct);
+                detMs += ToMs(detStart, Stopwatch.GetTimestamp());
+                byte[] recognitionTile = tile;
+                if (boxes.Count == 0)
                 {
-                    byte[] enhanced = EnhanceGrayscale(prepared, preparedW, preparedH);
-                    TileOcrResult fallbackResult = await RecognizePreparedAsync(
-                        engine, enhanced, preparedW, preparedH, scale, offsetX + tileX, offsetY + tileY,
-                        tileW, tileH, tileX, tileY, width, height, offsetX, offsetY, ct).ConfigureAwait(false);
-                    if (fallbackResult.Words.Count > 0)
+                    byte[] enhanced = EnhanceGrayscale(tile, tileW, tileH);
+                    long fallbackDetStart = Stopwatch.GetTimestamp();
+                    List<DetBox> fallbackBoxes = DetectLines(detLease, enhanced, tileW, tileH, ct);
+                    detMs += ToMs(fallbackDetStart, Stopwatch.GetTimestamp());
+                    if (fallbackBoxes.Count > 0)
                     {
-                        tileResult = fallbackResult;
+                        boxes = fallbackBoxes;
+                        recognitionTile = enhanced;
                         fallbackUsed = true;
-                        preprocess = $"bicubic-{scaleLabel}-grayscale-contrast-autoinvert";
                     }
                 }
 
-                collected.AddRange(tileResult.Words);
-                if (tileCount == 1)
+                if (boxes.Count == 0)
                 {
-                    singleTileLines = tileResult.Lines;
+                    continue;
                 }
+
+                boxes = FilterClippedTileBoxes(
+                    boxes, tileW, tileH, tileX, tileY, width, height);
+                if (boxes.Count == 0)
+                {
+                    continue;
+                }
+
+                long recStart = Stopwatch.GetTimestamp();
+                List<RawLine> lines = RecognizeTileLines(
+                    recognitionTile, tileW, tileH, boxes, offsetX + tileX, offsetY + tileY,
+                    clsLease, recLease, characters, ct);
+                recMs += ToMs(recStart, Stopwatch.GetTimestamp());
+                collected.AddRange(lines);
             }
         }
 
         ct.ThrowIfCancellationRequested();
-        List<RawLine> rawLines;
-        if (tileCount == 1)
-        {
-            rawLines = singleTileLines is { Count: > 0 } ? singleTileLines : BuildLinesFromTile(collected);
-        }
-        else
-        {
-            List<RawWord> deduped = DeduplicateWords(collected);
-            rawLines = GroupWordsIntoLines(deduped);
-            collected = deduped;
-        }
+        List<RawLine> rawLines = tileCount == 1
+            ? collected
+            : DeduplicateLines(collected);
+        rawLines = SortRawLines(rawLines);
 
-        (List<OcrLineResult> lines, List<OcrWordResult> publicWords) = BuildPublicResults(rawLines);
-        string text = string.Join("\n", lines.Select(l => l.Text));
+        (List<OcrLineResult> linesResult, List<OcrWordResult> publicWords) = BuildPublicResults(rawLines);
+        string text = string.Join("\n", linesResult.Select(l => l.Text));
         int charCount = text.Count(c => !char.IsWhiteSpace(c));
-        long duration = Math.Max(0, (long)Math.Round(Stopwatch.GetElapsedTime(started).TotalMilliseconds));
+        long duration = ToMs(started, Stopwatch.GetTimestamp());
         return new OcrContent
         {
             Text = text,
-            Lines = lines,
+            Lines = linesResult,
             Words = publicWords,
             CharCount = charCount,
             Region = new OcrRegionInfo { X = offsetX, Y = offsetY, Width = width, Height = height },
             FullWidth = fullWidth,
             FullHeight = fullHeight,
-            Language = languageTag,
+            Language = resolvedLanguage,
             Processing = new OcrProcessingInfo
             {
                 HighPrecision = true,
-                Scale = scale,
+                Scale = 1.0,
                 TileCount = tileCount,
                 FallbackUsed = fallbackUsed,
-                Preprocess = preprocess,
-                MaxImageDimension = maxImageDimension,
+                Preprocess = "ppocr-v4-db-det+cls+ctc-rec",
+                MaxImageDimension = Math.Max(TileMaxWidth, TileMaxHeight),
                 DurationMs = duration,
+                Backend = detLease.Backend,
+                RequestedBackend = detLease.RequestedBackend,
+                BackendFallback = detLease.BackendFallback || recLease.BackendFallback || clsLease.BackendFallback,
+                ModelTier = models.Tier,
+                DetModel = Path.GetFileName(models.DetModelPath),
+                RecModel = Path.GetFileName(models.RecModelPath),
+                ClsModel = Path.GetFileName(models.ClsModelPath),
+                DetDurationMs = detMs,
+                RecDurationMs = recMs,
+                DetectedLineCount = rawLines.Count,
             },
         };
     }
 
-    private static readonly object EngineCacheLock = new();
-    private static readonly Dictionary<string, (OcrEngine Engine, string LanguageTag)> EngineCache =
-        new(StringComparer.OrdinalIgnoreCase);
-
-    private static (OcrEngine Engine, string LanguageTag) CreateEngine(string? requestedLanguage)
+    private static OnnxModelLease AcquireOcrModel(string modelPath, string backend, string task)
     {
-        string cacheKey = string.IsNullOrWhiteSpace(requestedLanguage) ||
-            string.Equals(requestedLanguage.Trim(), "auto", StringComparison.OrdinalIgnoreCase)
-                ? "auto"
-                : requestedLanguage.Trim().Replace('_', '-').ToLowerInvariant();
-        lock (EngineCacheLock)
-        {
-            if (EngineCache.TryGetValue(cacheKey, out (OcrEngine Engine, string LanguageTag) cached))
-            {
-                return cached;
-            }
-
-            (OcrEngine Engine, string LanguageTag) created = CreateEngineCore(requestedLanguage);
-            EngineCache[cacheKey] = created;
-            return created;
-        }
-    }
-
-    private static (OcrEngine Engine, string LanguageTag) CreateEngineCore(string? requestedLanguage)
-    {
-        IReadOnlyList<Language> available = OcrEngine.AvailableRecognizerLanguages;
-        if (available.Count == 0)
-        {
-            throw new OcrException(
-                "Windows 未安装任何 OCR 语言包，无法识别文字。请在 Windows 设置 > 时间和语言 > 语言和区域 中添加语言并安装“光学字符识别”功能。");
-        }
-
-        Language? selected = null;
-        if (!string.IsNullOrWhiteSpace(requestedLanguage) &&
-            !string.Equals(requestedLanguage.Trim(), "auto", StringComparison.OrdinalIgnoreCase))
-        {
-            string requested = requestedLanguage.Trim().Replace('_', '-');
-            selected = available.FirstOrDefault(tag => string.Equals(tag.LanguageTag, requested, StringComparison.OrdinalIgnoreCase))
-                ?? available.FirstOrDefault(tag => tag.LanguageTag.StartsWith(requested + "-", StringComparison.OrdinalIgnoreCase))
-                ?? available.FirstOrDefault(tag =>
-                    tag.LanguageTag.StartsWith(requested.Split('-')[0] + "-", StringComparison.OrdinalIgnoreCase));
-            if (selected is null)
-            {
-                string installed = string.Join("、", available.Select(l => l.LanguageTag));
-                throw new OcrException(
-                    $"未安装 OCR 语言 '{requestedLanguage.Trim()}'。当前系统可用 OCR 语言：{installed}。" +
-                    "请到 Windows 设置 > 时间和语言 > 语言和区域 添加对应语言并安装“光学字符识别”功能，" +
-                    "或省略 language 使用系统默认语言。");
-            }
-        }
-
-        OcrEngine? engine = selected is not null
-            ? OcrEngine.TryCreateFromLanguage(selected)
-            : OcrEngine.TryCreateFromUserProfileLanguages();
-        if (engine is null)
-        {
-            foreach (Language lang in available)
-            {
-                engine = OcrEngine.TryCreateFromLanguage(lang);
-                if (engine is not null)
-                {
-                    selected = lang;
-                    break;
-                }
-            }
-        }
-
-        if (engine is null)
-        {
-            throw new OcrException("Windows OCR 引擎初始化失败；请确认已安装 OCR 语言包。");
-        }
-
-        return (engine, engine.RecognizerLanguage.LanguageTag);
-    }
-
-    private static async Task<TileOcrResult> RecognizePreparedAsync(
-        OcrEngine engine, byte[] prepared, int preparedWidth, int preparedHeight, double scale,
-        int tileGlobalX, int tileGlobalY, int tileWidth, int tileHeight, int tileLocalX, int tileLocalY,
-        int regionWidth, int regionHeight, int regionOffsetX, int regionOffsetY, CancellationToken ct)
-    {
-        ct.ThrowIfCancellationRequested();
-        var words = new List<RawWord>();
-        var lines = new List<RawLine>();
         try
         {
-            var buffer = CryptographicBuffer.CreateFromByteArray(prepared);
-            using SoftwareBitmap bitmap = SoftwareBitmap.CreateCopyFromBuffer(
-                buffer, BitmapPixelFormat.Bgra8, preparedWidth, preparedHeight, BitmapAlphaMode.Ignore);
-            OcrResult result = await engine.RecognizeAsync(bitmap);
-            ct.ThrowIfCancellationRequested();
-            double regionMaxX = regionOffsetX + regionWidth;
-            double regionMaxY = regionOffsetY + regionHeight;
-            foreach (OcrLine line in result.Lines)
+            return OnnxInferenceRuntime.Acquire(modelPath, backend, null, "OCR");
+        }
+        catch (OnnxInferenceException ex)
+        {
+            throw new OcrException($"OCR {task} 模型加载失败：{ex.Message}");
+        }
+    }
+
+    private static long ToMs(long start, long end)
+    {
+        return Math.Max(0, (long)Math.Round(Stopwatch.GetElapsedTime(start, end).TotalMilliseconds));
+    }
+
+    private static IReadOnlyList<string> ResolveCharacterList(InferenceSession recSession, string? dictionaryPath)
+    {
+        var chars = new List<string>();
+        string? metadataText = null;
+        try
+        {
+            if (recSession.ModelMetadata?.CustomMetadataMap is { } metadata &&
+                metadata.TryGetValue("character", out string? value))
             {
-                if (line.Words.Count == 0)
+                metadataText = value;
+            }
+        }
+        catch
+        {
+            // Older/custom models may not embed a character table.
+        }
+
+        if (!string.IsNullOrEmpty(metadataText))
+        {
+            chars.AddRange(SplitDictionaryLines(metadataText));
+        }
+
+        int expectedClasses = ResolveRecClassCount(recSession);
+        if (chars.Count == 0 && dictionaryPath is not null && File.Exists(dictionaryPath))
+        {
+            chars.AddRange(SplitDictionaryLines(File.ReadAllText(dictionaryPath, Encoding.UTF8)));
+        }
+
+        // PaddleOCR/RapidOCR CTC labels: blank, dictionary characters, trailing space.
+        var labels = new List<string>(chars.Count + 2) { "blank" };
+        labels.AddRange(chars);
+        labels.Add(" ");
+        if (expectedClasses > 0 && labels.Count != expectedClasses &&
+            dictionaryPath is not null && File.Exists(dictionaryPath))
+        {
+            var fallback = new List<string>(SplitDictionaryLines(File.ReadAllText(dictionaryPath, Encoding.UTF8)));
+            labels.Clear();
+            labels.Add("blank");
+            labels.AddRange(fallback);
+            labels.Add(" ");
+        }
+
+        if (expectedClasses > 0 && labels.Count != expectedClasses)
+        {
+            throw new OcrException(
+                $"PP-OCR 识别模型字符表不匹配：模型输出 {expectedClasses} 类，字符表 {labels.Count} 项。" +
+                "请确认使用匹配的 ppocr_keys_v1.txt 或完整 RapidOCR ONNX 识别模型。");
+        }
+
+        return labels;
+    }
+
+    private static int ResolveRecClassCount(InferenceSession session)
+    {
+        try
+        {
+            string outputName = session.OutputMetadata.Keys.First();
+            int[] dims = session.OutputMetadata[outputName].Dimensions.ToArray();
+            if (dims.Length >= 3 && dims[^1] > 0)
+            {
+                return dims[^1];
+            }
+        }
+        catch
+        {
+            // Ignore; validation happens against actual output shape at decode time.
+        }
+
+        return 0;
+    }
+
+    private static List<string> SplitDictionaryLines(string text)
+    {
+        var lines = new List<string>();
+        foreach (string raw in text.Replace("\r\n", "\n").Replace('\r', '\n').Split('\n'))
+        {
+            if (raw.Length == 0 && lines.Count == 0 && text.Length == 0)
+            {
+                continue;
+            }
+
+            // Preserve a real space character entry if present; only drop a trailing empty line.
+            lines.Add(raw);
+        }
+
+        while (lines.Count > 0 && lines[^1].Length == 0)
+        {
+            lines.RemoveAt(lines.Count - 1);
+        }
+
+        return lines;
+    }
+
+    private static List<int> BuildBalancedTileStarts(int total, int maxSize, int overlap)
+    {
+        var starts = new List<int>();
+        if (total <= maxSize)
+        {
+            starts.Add(0);
+            return starts;
+        }
+
+        int maxStep = Math.Max(1, maxSize - overlap);
+        int count = (int)Math.Ceiling((total - overlap) / (double)maxStep);
+        int tileSize = (int)Math.Ceiling((total + (long)(count - 1) * overlap) / (double)count);
+        int step = count <= 1 ? 0 : Math.Max(1, (total - tileSize) / Math.Max(1, count - 1));
+        for (int i = 0; i < count; i++)
+        {
+            int start = i == count - 1 ? Math.Max(0, total - tileSize) : Math.Min(i * step, Math.Max(0, total - tileSize));
+            starts.Add(start);
+        }
+
+        return starts.Distinct().ToList();
+    }
+
+    private static List<DetBox> DetectLines(
+        OnnxModelLease lease, byte[] tileBgra, int sourceWidth, int sourceHeight, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        InferenceSession session = lease.Session;
+        string inputName = session.InputMetadata.Keys.First();
+        if (session.InputMetadata[inputName].Dimensions.Length != 4)
+        {
+            throw new OcrException("PP-OCR 检测模型输入必须是 4 维 [N,3,H,W]。");
+        }
+
+        int minSide = Math.Min(sourceWidth, sourceHeight);
+        double ratio = minSide < DetLimitSideLen ? (double)DetLimitSideLen / Math.Max(1, minSide) : 1.0;
+        int resizeH = Math.Max(32, (int)Math.Round(sourceHeight * ratio / 32.0) * 32);
+        int resizeW = Math.Max(32, (int)Math.Round(sourceWidth * ratio / 32.0) * 32);
+        byte[] resized = ResizeBgra(tileBgra, sourceWidth, sourceHeight, resizeW, resizeH, InterpolationMode.Bilinear);
+        int plane = resizeW * resizeH;
+        float[] input = new float[plane * 3];
+        for (int y = 0; y < resizeH; y++)
+        {
+            int pixelRow = y * resizeW * 4;
+            int row = y * resizeW;
+            for (int x = 0; x < resizeW; x++)
+            {
+                int p = pixelRow + x * 4;
+                int index = row + x;
+                input[index] = resized[p + 2] / 127.5f - 1f;          // R
+                input[plane + index] = resized[p + 1] / 127.5f - 1f;  // G
+                input[plane * 2 + index] = resized[p] / 127.5f - 1f;  // B
+            }
+        }
+
+        float[] probs;
+        int outH;
+        int outW;
+        try
+        {
+            var tensor = new DenseTensor<float>(input, new[] { 1, 3, resizeH, resizeW });
+            var inputs = new[] { NamedOnnxValue.CreateFromTensor(inputName, tensor) };
+            using IDisposableReadOnlyCollection<DisposableNamedOnnxValue> results = session.Run(inputs);
+            DisposableNamedOnnxValue first = results.First();
+            Tensor<float> outputTensor = first.AsTensor<float>();
+            int[] dims = outputTensor.Dimensions.ToArray();
+            if (dims.Length == 4)
+            {
+                outH = dims[2];
+                outW = dims[3];
+            }
+            else if (dims.Length == 3)
+            {
+                outH = dims[1];
+                outW = dims[2];
+            }
+            else
+            {
+                throw new OcrException($"PP-OCR 检测输出形状无效：[{string.Join(",", dims)}]。");
+            }
+
+            if (outH <= 0 || outW <= 0 || outputTensor.Length < (long)outH * outW)
+            {
+                throw new OcrException($"PP-OCR 检测输出数据长度与形状不匹配：[{string.Join(",", dims)}]。");
+            }
+
+            probs = new float[outH * outW];
+            if (outputTensor is DenseTensor<float> dense)
+            {
+                dense.Buffer.Span[..probs.Length].CopyTo(probs);
+            }
+            else
+            {
+                int i = 0;
+                foreach (float value in outputTensor)
+                {
+                    if (i >= probs.Length)
+                    {
+                        break;
+                    }
+
+                    probs[i++] = value;
+                }
+            }
+        }
+        catch (Exception ex) when (ex is not OcrException and not OperationCanceledException)
+        {
+            throw new OcrException($"PP-OCR 检测推理失败：{ex.Message}");
+        }
+
+        return ExtractDetBoxes(probs, outW, outH, sourceWidth, sourceHeight);
+    }
+
+    private static List<DetBox> ExtractDetBoxes(
+        float[] probs, int outW, int outH, int sourceWidth, int sourceHeight)
+    {
+        int total = outW * outH;
+        bool[] threshold = new bool[total];
+        for (int i = 0; i < total; i++)
+        {
+            threshold[i] = probs[i] > DetThresh;
+        }
+
+        // 2x2 dilation approximates cv2.dilate([[1,1],[1,1]]).
+        bool[] mask = new bool[total];
+        for (int y = 0; y < outH; y++)
+        {
+            int row = y * outW;
+            for (int x = 0; x < outW; x++)
+            {
+                int i = row + x;
+                if (!threshold[i])
                 {
                     continue;
                 }
 
-                // A line touching an interior tile edge was clipped by the tile boundary; it can
-                // be vertically shifted or truncated, so drop it and let the overlapping tile
-                // that contains the whole line supply it instead.
-                double lineMinX = double.MaxValue, lineMinY = double.MaxValue;
-                double lineMaxX = double.MinValue, lineMaxY = double.MinValue;
-                foreach (OcrWord lineWord in line.Words)
-                {
-                    Windows.Foundation.Rect bounds = lineWord.BoundingRect;
-                    lineMinX = Math.Min(lineMinX, bounds.X);
-                    lineMinY = Math.Min(lineMinY, bounds.Y);
-                    lineMaxX = Math.Max(lineMaxX, bounds.X + bounds.Width);
-                    lineMaxY = Math.Max(lineMaxY, bounds.Y + bounds.Height);
-                }
+                mask[i] = true;
+                if (x + 1 < outW) mask[i + 1] = true;
+                if (y + 1 < outH) mask[i + outW] = true;
+                if (x + 1 < outW && y + 1 < outH) mask[i + outW + 1] = true;
+            }
+        }
 
-                if (IsClippedInteriorLine(
-                    lineMinX, lineMinY, lineMaxX, lineMaxY, preparedWidth, preparedHeight, scale,
-                    tileWidth, tileHeight, tileLocalX, tileLocalY, regionWidth, regionHeight))
-                {
-                    continue;
-                }
+        var boxes = new List<DetBox>();
+        int[] stack = new int[total];
+        for (int start = 0; start < total; start++)
+        {
+            if (!mask[start])
+            {
+                continue;
+            }
 
-                var lineWords = new List<RawWord>();
-                foreach (OcrWord word in line.Words)
+            int top = 0;
+            stack[top++] = start;
+            mask[start] = false;
+            int minX = outW, maxX = -1, minY = outH, maxY = -1;
+            long pixelCount = 0;
+            double probSum = 0;
+            while (top > 0)
+            {
+                int index = stack[--top];
+                int x = index % outW;
+                int y = index / outW;
+                if (x < minX) minX = x;
+                if (x > maxX) maxX = x;
+                if (y < minY) minY = y;
+                if (y > maxY) maxY = y;
+                pixelCount++;
+                probSum += probs[index];
+                for (int dy = -1; dy <= 1; dy++)
                 {
-                    string text = word.Text.Trim();
-                    if (text.Length == 0)
+                    int ny = y + dy;
+                    if (ny < 0 || ny >= outH)
                     {
                         continue;
                     }
 
-                    Windows.Foundation.Rect bounds = word.BoundingRect;
-                    double x0 = Math.Clamp(tileGlobalX + bounds.X / scale, regionOffsetX, regionMaxX);
-                    double y0 = Math.Clamp(tileGlobalY + bounds.Y / scale, regionOffsetY, regionMaxY);
-                    double x1 = Math.Clamp(tileGlobalX + (bounds.X + bounds.Width) / scale, regionOffsetX, regionMaxX);
-                    double y1 = Math.Clamp(tileGlobalY + (bounds.Y + bounds.Height) / scale, regionOffsetY, regionMaxY);
-                    if (x1 <= x0)
+                    for (int dx = -1; dx <= 1; dx++)
                     {
-                        x1 = Math.Min(regionMaxX, x0 + 1);
-                    }
+                        if (dx == 0 && dy == 0)
+                        {
+                            continue;
+                        }
 
-                    if (y1 <= y0)
-                    {
-                        y1 = Math.Min(regionMaxY, y0 + 1);
-                    }
+                        int nx = x + dx;
+                        if (nx < 0 || nx >= outW)
+                        {
+                            continue;
+                        }
 
-                    var rawWord = new RawWord(text, x0, y0, Math.Max(1, x1 - x0), Math.Max(1, y1 - y0));
-                    lineWords.Add(rawWord);
-                    words.Add(rawWord);
+                        int next = ny * outW + nx;
+                        if (mask[next])
+                        {
+                            mask[next] = false;
+                            stack[top++] = next;
+                        }
+                    }
+                }
+            }
+
+            if (pixelCount == 0)
+            {
+                continue;
+            }
+
+            int boxW = maxX - minX + 1;
+            int boxH = maxY - minY + 1;
+            if (boxW < DetMinSize || boxH < DetMinSize)
+            {
+                continue;
+            }
+
+            double score = probSum / pixelCount;
+            if (score < DetBoxThresh)
+            {
+                continue;
+            }
+
+            double area = boxW * boxH;
+            double perimeter = 2.0 * (boxW + boxH);
+            double distance = area * DetUnclipRatio / Math.Max(1.0, perimeter);
+            double expandX = distance;
+            double expandY = distance;
+            double x0 = Math.Max(0, minX - expandX);
+            double y0 = Math.Max(0, minY - expandY);
+            double x1 = Math.Min(outW, maxX + 1 + expandX);
+            double y1 = Math.Min(outH, maxY + 1 + expandY);
+            if (x1 - x0 < DetMinSize + 2 || y1 - y0 < DetMinSize + 2)
+            {
+                continue;
+            }
+
+            double sx = sourceWidth / (double)outW;
+            double sy = sourceHeight / (double)outH;
+            boxes.Add(new DetBox(
+                Math.Clamp(x0 * sx, 0, sourceWidth),
+                Math.Clamp(y0 * sy, 0, sourceHeight),
+                Math.Clamp(x1 * sx, 0, sourceWidth),
+                Math.Clamp(y1 * sy, 0, sourceHeight),
+                score));
+            if (boxes.Count >= DetMaxCandidates)
+            {
+                break;
+            }
+        }
+
+        return boxes;
+    }
+
+    private static List<DetBox> FilterClippedTileBoxes(
+        List<DetBox> boxes, int tileW, int tileH, int tileLocalX, int tileLocalY,
+        int regionWidth, int regionHeight)
+    {
+        const double edgeMargin = 8.0;
+        var result = new List<DetBox>(boxes.Count);
+        foreach (DetBox box in boxes)
+        {
+            bool touchesInteriorEdge =
+                (tileLocalX > 0 && box.X0 <= edgeMargin) ||
+                (tileLocalX + tileW < regionWidth && box.X1 >= tileW - edgeMargin) ||
+                (tileLocalY > 0 && box.Y0 <= edgeMargin) ||
+                (tileLocalY + tileH < regionHeight && box.Y1 >= tileH - edgeMargin);
+            if (touchesInteriorEdge)
+            {
+                double w = box.X1 - box.X0;
+                double h = box.Y1 - box.Y0;
+                bool spansWholeTile = w >= tileW * 0.92 || h >= tileH * 0.92;
+                if (!spansWholeTile)
+                {
+                    continue;
+                }
+            }
+
+            result.Add(box);
+        }
+
+        return result;
+    }
+
+    private static List<RawLine> RecognizeTileLines(
+        byte[] tileBgra, int tileW, int tileH, List<DetBox> boxes, int tileGlobalX, int tileGlobalY,
+        OnnxModelLease clsLease, OnnxModelLease recLease, IReadOnlyList<string> characters,
+        CancellationToken ct)
+    {
+        var crops = new List<CropItem>(boxes.Count);
+        foreach (DetBox box in boxes)
+        {
+            ct.ThrowIfCancellationRequested();
+            int x0 = Math.Clamp((int)Math.Floor(box.X0), 0, Math.Max(0, tileW - 1));
+            int y0 = Math.Clamp((int)Math.Floor(box.Y0), 0, Math.Max(0, tileH - 1));
+            int x1 = Math.Clamp((int)Math.Ceiling(box.X1), Math.Min(tileW, x0 + 1), tileW);
+            int y1 = Math.Clamp((int)Math.Ceiling(box.Y1), Math.Min(tileH, y0 + 1), tileH);
+            int w = x1 - x0;
+            int h = y1 - y0;
+            if (w < 4 || h < 4)
+            {
+                continue;
+            }
+
+            byte[] crop = CropBgra(tileBgra, tileW, x0, y0, w, h);
+            crops.Add(new CropItem(crop, w, h, x0 + tileGlobalX, y0 + tileGlobalY, x1 + tileGlobalX, y1 + tileGlobalY));
+        }
+
+        if (crops.Count == 0)
+        {
+            return new List<RawLine>();
+        }
+
+        ClassifyCrops180(clsLease, crops, ct);
+        List<(string Text, float Score)> recognized = RecognizeCrops(recLease, crops, characters, ct);
+        var lines = new List<RawLine>(crops.Count);
+        for (int i = 0; i < crops.Count; i++)
+        {
+            string text = NormalizeRecognizedLineText(recognized[i].Text);
+            if (text.Length == 0 || recognized[i].Score < RecTextScore)
+            {
+                continue;
+            }
+
+            CropItem crop = crops[i];
+            double left = Math.Clamp(crop.GlobalX0, 0, int.MaxValue);
+            double top = Math.Clamp(crop.GlobalY0, 0, int.MaxValue);
+            double right = Math.Clamp(crop.GlobalX1, left + 1, int.MaxValue);
+            double bottom = Math.Clamp(crop.GlobalY1, top + 1, int.MaxValue);
+            List<RawWord> words = BuildWordsFromLineText(text, left, top, right, bottom);
+            if (words.Count == 0)
+            {
+                continue;
+            }
+
+            lines.Add(new RawLine(words, text, left, top, right, bottom, recognized[i].Score));
+        }
+
+        return lines;
+    }
+
+    private static void ClassifyCrops180(OnnxModelLease lease, List<CropItem> crops, CancellationToken ct)
+    {
+        InferenceSession session = lease.Session;
+        string inputName = session.InputMetadata.Keys.First();
+        for (int start = 0; start < crops.Count; start += ClsBatchSize)
+        {
+            ct.ThrowIfCancellationRequested();
+            int count = Math.Min(ClsBatchSize, crops.Count - start);
+            int plane = ClsImageHeight * ClsImageWidth;
+            float[] input = new float[count * 3 * plane];
+            for (int n = 0; n < count; n++)
+            {
+                CropItem crop = crops[start + n];
+                int resizedW = Math.Min(ClsImageWidth, Math.Max(1, (int)Math.Ceiling(ClsImageHeight * (double)crop.Width / crop.Height)));
+                byte[] resized = ResizeBgra(crop.Bgra, crop.Width, crop.Height, resizedW, ClsImageHeight, InterpolationMode.Bilinear);
+                FillNormalizedRgb(input, n * 3 * plane, ClsImageWidth, ClsImageHeight, resized, resizedW, ClsImageHeight);
+            }
+
+            float[] probs;
+            int outputCount;
+            try
+            {
+                var tensor = new DenseTensor<float>(input, new[] { count, 3, ClsImageHeight, ClsImageWidth });
+                var inputs = new[] { NamedOnnxValue.CreateFromTensor(inputName, tensor) };
+                using IDisposableReadOnlyCollection<DisposableNamedOnnxValue> results = session.Run(inputs);
+                Tensor<float> outputTensor = results.First().AsTensor<float>();
+                int[] dims = outputTensor.Dimensions.ToArray();
+                if (dims.Length < 2 || dims[^1] < 2)
+                {
+                    throw new OcrException($"PP-OCR 方向分类模型输出形状无效：[{string.Join(",", dims)}]。");
                 }
 
-                if (lineWords.Count > 0)
+                outputCount = count;
+                probs = new float[outputCount * 2];
+                if (outputTensor is DenseTensor<float> dense)
                 {
-                    string lineText = string.IsNullOrWhiteSpace(line.Text)
-                        ? JoinWords(lineWords)
-                        : NormalizeRecognizedLineText(line.Text);
-                    lines.Add(new RawLine(lineWords, lineText));
+                    dense.Buffer.Span[..probs.Length].CopyTo(probs);
+                }
+                else
+                {
+                    int i = 0;
+                    foreach (float value in outputTensor)
+                    {
+                        if (i >= probs.Length)
+                        {
+                            break;
+                        }
+
+                        probs[i++] = value;
+                    }
+                }
+            }
+            catch (Exception ex) when (ex is not OcrException and not OperationCanceledException)
+            {
+                throw new OcrException($"PP-OCR 方向分类推理失败：{ex.Message}");
+            }
+
+            for (int n = 0; n < count; n++)
+            {
+                float prob0 = probs[n * 2];
+                float prob1 = probs[n * 2 + 1];
+                if (prob1 > prob0 && prob1 > ClsThresh)
+                {
+                    crops[start + n].Rotate180();
                 }
             }
         }
-        catch (OperationCanceledException)
-        {
-            throw;
-        }
-        catch (Exception ex)
-        {
-            throw new OcrException($"Windows OCR 识别失败：{ex.Message}");
-        }
-
-        return new TileOcrResult(words, lines);
     }
 
-    private static bool IsClippedInteriorLine(
-        double minX, double minY, double maxX, double maxY, int preparedWidth, int preparedHeight,
-        double scale, int tileWidth, int tileHeight, int tileLocalX, int tileLocalY,
-        int regionWidth, int regionHeight)
+    private static List<(string Text, float Score)> RecognizeCrops(
+        OnnxModelLease lease, List<CropItem> crops, IReadOnlyList<string> characters, CancellationToken ct)
     {
-        double margin = 8.0 * scale;
-        bool touches = (tileLocalX > 0 && minX <= margin) ||
-            (tileLocalX + tileWidth < regionWidth && maxX >= preparedWidth - margin) ||
-            (tileLocalY > 0 && minY <= margin) ||
-            (tileLocalY + tileHeight < regionHeight && maxY >= preparedHeight - margin);
-        if (!touches)
+        InferenceSession session = lease.Session;
+        string inputName = session.InputMetadata.Keys.First();
+        int classCount = characters.Count;
+        var results = new List<(string Text, float Score)>(crops.Count);
+        for (int start = 0; start < crops.Count; start += RecBatchSize)
         {
-            return false;
+            ct.ThrowIfCancellationRequested();
+            int count = Math.Min(RecBatchSize, crops.Count - start);
+            double maxRatio = RecMinWidth / (double)RecImageHeight;
+            for (int n = 0; n < count; n++)
+            {
+                CropItem crop = crops[start + n];
+                maxRatio = Math.Max(maxRatio, crop.Width / (double)Math.Max(1, crop.Height));
+            }
+
+            int batchWidth = Math.Min(RecMaxWidth, Math.Max(RecMinWidth, (int)Math.Ceiling(RecImageHeight * maxRatio)));
+            int plane = RecImageHeight * batchWidth;
+            float[] input = new float[count * 3 * plane];
+            for (int n = 0; n < count; n++)
+            {
+                CropItem crop = crops[start + n];
+                int resizedW = Math.Min(batchWidth, Math.Max(1, (int)Math.Ceiling(RecImageHeight * (double)crop.Width / crop.Height)));
+                byte[] resized = ResizeBgra(crop.Bgra, crop.Width, crop.Height, resizedW, RecImageHeight, InterpolationMode.Bilinear);
+                FillNormalizedRgb(input, n * 3 * plane, batchWidth, RecImageHeight, resized, resizedW, RecImageHeight);
+            }
+
+            float[] outputData;
+            int timeSteps;
+            int outputClasses;
+            try
+            {
+                var tensor = new DenseTensor<float>(input, new[] { count, 3, RecImageHeight, batchWidth });
+                var inputs = new[] { NamedOnnxValue.CreateFromTensor(inputName, tensor) };
+                using IDisposableReadOnlyCollection<DisposableNamedOnnxValue> runResults = session.Run(inputs);
+                Tensor<float> outputTensor = runResults.First().AsTensor<float>();
+                int[] dims = outputTensor.Dimensions.ToArray();
+                if (dims.Length != 3 || dims[0] != count)
+                {
+                    throw new OcrException($"PP-OCR 识别输出形状无效：[{string.Join(",", dims)}]。");
+                }
+
+                timeSteps = dims[1];
+                outputClasses = dims[2];
+                if (outputClasses < classCount)
+                {
+                    throw new OcrException(
+                        $"PP-OCR 识别输出类别数 {outputClasses} 小于字符表 {classCount}。");
+                }
+
+                outputData = new float[count * timeSteps * outputClasses];
+                if (outputTensor is DenseTensor<float> dense)
+                {
+                    dense.Buffer.Span[..outputData.Length].CopyTo(outputData);
+                }
+                else
+                {
+                    int i = 0;
+                    foreach (float value in outputTensor)
+                    {
+                        if (i >= outputData.Length)
+                        {
+                            break;
+                        }
+
+                        outputData[i++] = value;
+                    }
+                }
+            }
+            catch (Exception ex) when (ex is not OcrException and not OperationCanceledException)
+            {
+                throw new OcrException($"PP-OCR 识别推理失败：{ex.Message}");
+            }
+
+            for (int n = 0; n < count; n++)
+            {
+                var builder = new StringBuilder();
+                int previous = 0;
+                float confidenceSum = 0;
+                int charCount = 0;
+                int rowOffset = n * timeSteps * outputClasses;
+                for (int t = 0; t < timeSteps; t++)
+                {
+                    int offset = rowOffset + t * outputClasses;
+                    int bestIndex = 0;
+                    float bestProb = outputData[offset];
+                    for (int c = 1; c < outputClasses; c++)
+                    {
+                        float value = outputData[offset + c];
+                        if (value > bestProb)
+                        {
+                            bestProb = value;
+                            bestIndex = c;
+                        }
+                    }
+
+                    if (bestIndex != 0 && bestIndex != previous)
+                    {
+                        if (bestIndex < classCount)
+                        {
+                            builder.Append(characters[bestIndex]);
+                            confidenceSum += bestProb;
+                            charCount++;
+                        }
+                    }
+
+                    previous = bestIndex;
+                }
+
+                float score = charCount > 0 ? confidenceSum / charCount : 0f;
+                results.Add((builder.ToString(), score));
+            }
         }
 
-        // Very long lines can span an entire tile and will never fit in one tile; keep those
-        // and rely on overlap de-duplication rather than dropping the whole line.
-        bool spansWholeTile = (maxX - minX) >= preparedWidth * 0.92 ||
-            (maxY - minY) >= preparedHeight * 0.92;
-        return !spansWholeTile;
+        return results;
+    }
+
+    private static void FillNormalizedRgb(
+        float[] destination, int offset, int targetWidth, int targetHeight,
+        byte[] resizedBgra, int resizedWidth, int resizedHeight)
+    {
+        int plane = targetWidth * targetHeight;
+        int rBase = offset;
+        int gBase = offset + plane;
+        int bBase = offset + plane * 2;
+        for (int y = 0; y < resizedHeight; y++)
+        {
+            int pixelRow = y * resizedWidth * 4;
+            int row = y * targetWidth;
+            for (int x = 0; x < resizedWidth; x++)
+            {
+                int p = pixelRow + x * 4;
+                int index = row + x;
+                destination[rBase + index] = resizedBgra[p + 2] / 127.5f - 1f;
+                destination[gBase + index] = resizedBgra[p + 1] / 127.5f - 1f;
+                destination[bBase + index] = resizedBgra[p] / 127.5f - 1f;
+            }
+        }
+    }
+
+    private static List<RawWord> BuildWordsFromLineText(
+        string text, double left, double top, double right, double bottom)
+    {
+        var tokens = new List<(int Start, int End, string Text)>();
+        int i = 0;
+        while (i < text.Length)
+        {
+            char c = text[i];
+            if (char.IsWhiteSpace(c))
+            {
+                i++;
+                continue;
+            }
+
+            int start = i;
+            if (IsCjk(c))
+            {
+                i++;
+            }
+            else
+            {
+                while (i < text.Length && !char.IsWhiteSpace(text[i]) && !IsCjk(text[i]))
+                {
+                    i++;
+                }
+            }
+
+            tokens.Add((start, i, text[start..i]));
+        }
+
+        if (tokens.Count == 0)
+        {
+            return new List<RawWord>();
+        }
+
+        double totalWeight = 0;
+        double[] weights = new double[text.Length];
+        for (int j = 0; j < text.Length; j++)
+        {
+            double weight = CharacterWeight(text[j]);
+            weights[j] = weight;
+            totalWeight += weight;
+        }
+
+        if (totalWeight <= 0)
+        {
+            totalWeight = 1;
+        }
+
+        double boxWidth = Math.Max(1, right - left);
+        double boxHeight = Math.Max(1, bottom - top);
+        var words = new List<RawWord>(tokens.Count);
+        double cumulative = 0;
+        int cursor = 0;
+        foreach ((int tokenStart, int tokenEnd, string tokenText) in tokens)
+        {
+            while (cursor < tokenStart)
+            {
+                cumulative += weights[cursor++];
+            }
+
+            double startWeight = cumulative;
+            while (cursor < tokenEnd)
+            {
+                cumulative += weights[cursor++];
+            }
+
+            double x0 = left + boxWidth * (startWeight / totalWeight);
+            double x1 = left + boxWidth * (cumulative / totalWeight);
+            double width = Math.Max(1.0, x1 - x0);
+            words.Add(new RawWord(tokenText, x0, top, width, boxHeight));
+        }
+
+        return words;
+    }
+
+    private static double CharacterWeight(char c)
+    {
+        if (char.IsWhiteSpace(c))
+        {
+            return 0.35;
+        }
+
+        if (IsCjk(c))
+        {
+            return 1.0;
+        }
+
+        if (c is 'i' or 'l' or 'I' or '1' or '!' or '.' or ',' or ':' or ';' or '\'' or '|')
+        {
+            return 0.32;
+        }
+
+        if (c is 'm' or 'w' or 'M' or 'W' or '@')
+        {
+            return 0.85;
+        }
+
+        if (c is >= 'A' and <= 'Z')
+        {
+            return 0.66;
+        }
+
+        return 0.56;
     }
 
     private static byte[] CropBgra(byte[] source, int sourceWidth, int x, int y, int width, int height)
@@ -1101,16 +1862,20 @@ public static class OcrService
         return tile;
     }
 
-    private static byte[] ScaleBicubic(byte[] bgra, int width, int height, double scale, out int outWidth, out int outHeight)
+    private static byte[] ResizeBgra(
+        byte[] bgra, int width, int height, int outWidth, int outHeight, InterpolationMode mode)
     {
-        outWidth = Math.Max(1, (int)Math.Round(width * scale));
-        outHeight = Math.Max(1, (int)Math.Round(height * scale));
+        if (width == outWidth && height == outHeight)
+        {
+            return (byte[])bgra.Clone();
+        }
+
         using var source = CreateBitmap(bgra, width, height);
         using var target = new Bitmap(outWidth, outHeight, PixelFormat.Format32bppRgb);
         using (Graphics graphics = Graphics.FromImage(target))
         {
             graphics.CompositingMode = CompositingMode.SourceCopy;
-            graphics.InterpolationMode = InterpolationMode.HighQualityBicubic;
+            graphics.InterpolationMode = mode;
             graphics.PixelOffsetMode = PixelOffsetMode.HighQuality;
             graphics.SmoothingMode = SmoothingMode.None;
             graphics.DrawImage(source, new Rectangle(0, 0, outWidth, outHeight),
@@ -1178,37 +1943,6 @@ public static class OcrService
         return bytes;
     }
 
-    private static List<int> BuildTileStarts(int total, int tileSize, int overlap)
-    {
-        var starts = new List<int>();
-        if (total <= tileSize)
-        {
-            starts.Add(0);
-            return starts;
-        }
-
-        int step = Math.Max(1, tileSize - overlap);
-        int start = 0;
-        while (true)
-        {
-            if (start + tileSize >= total)
-            {
-                int last = total - tileSize;
-                if (starts.Count == 0 || starts[^1] != last)
-                {
-                    starts.Add(last);
-                }
-
-                break;
-            }
-
-            starts.Add(start);
-            start += step;
-        }
-
-        return starts;
-    }
-
     private static byte[] EnhanceGrayscale(byte[] bgra, int width, int height)
     {
         int pixelCount = width * height;
@@ -1274,44 +2008,31 @@ public static class OcrService
         return output;
     }
 
-    private static List<RawLine> BuildLinesFromTile(List<RawWord> words)
+    private static List<RawLine> DeduplicateLines(List<RawLine> lines)
     {
-        // Single-tile OCR order is already reading order; group by vertical bands so separate
-        // columns on different baselines stay distinct.
-        return GroupWordsIntoLines(words);
-    }
-
-    private static List<RawWord> DeduplicateWords(List<RawWord> words)
-    {
-        // Longer words are accepted first so a complete word from one tile wins over fragments
-        // of the same word produced by another tile near a seam. Two words occupying the same
-        // place are treated as the same recognized text even if one was split differently.
-        var result = new List<RawWord>();
-        foreach (RawWord word in words.OrderByDescending(w => w.Text.Length).ThenBy(w => w.Top).ThenBy(w => w.Left))
+        var result = new List<RawLine>();
+        foreach (RawLine line in lines
+                     .OrderByDescending(l => l.Text.Length)
+                     .ThenByDescending(l => l.Score)
+                     .ThenBy(l => l.Top)
+                     .ThenBy(l => l.Left))
         {
             bool duplicate = false;
-            foreach (RawWord other in result)
+            foreach (RawLine other in result)
             {
-                if (word.Right <= other.Left || word.Left >= other.Right ||
-                    word.Bottom <= other.Top || word.Top >= other.Bottom)
+                double ix = Math.Min(line.Right, other.Right) - Math.Max(line.Left, other.Left);
+                double iy = Math.Min(line.Bottom, other.Bottom) - Math.Max(line.Top, other.Top);
+                if (ix <= 0 || iy <= 0)
                 {
                     continue;
                 }
 
-                double ix = Math.Min(word.Right, other.Right) - Math.Max(word.Left, other.Left);
-                double iy = Math.Min(word.Bottom, other.Bottom) - Math.Max(word.Top, other.Top);
                 double intersection = ix * iy;
-                double wordArea = word.Width * word.Height;
-                double otherArea = other.Width * other.Height;
-                double minArea = Math.Min(wordArea, otherArea);
-                double maxArea = Math.Max(wordArea, otherArea);
-                if (minArea > 0 && intersection / minArea >= 0.45)
-                {
-                    duplicate = true;
-                    break;
-                }
-
-                if (maxArea > 0 && intersection / maxArea >= 0.65)
+                double lineArea = Math.Max(1, line.Width * line.Height);
+                double otherArea = Math.Max(1, other.Width * other.Height);
+                double minArea = Math.Min(lineArea, otherArea);
+                double maxArea = Math.Max(lineArea, otherArea);
+                if (intersection / minArea >= 0.45 || intersection / maxArea >= 0.65)
                 {
                     duplicate = true;
                     break;
@@ -1320,27 +2041,31 @@ public static class OcrService
 
             if (!duplicate)
             {
-                result.Add(word);
+                result.Add(line);
             }
         }
 
         return result;
     }
 
-    private static List<RawLine> GroupWordsIntoLines(List<RawWord> words)
+    private static List<RawLine> SortRawLines(List<RawLine> lines)
     {
-        var groups = new List<LineGroup>();
-        foreach (RawWord word in words.OrderBy(w => w.CenterY).ThenBy(w => w.Left))
+        var groups = new List<List<RawLine>>();
+        foreach (RawLine line in lines.OrderBy(l => l.CenterY).ThenBy(l => l.Left))
         {
-            LineGroup? best = null;
+            List<RawLine>? best = null;
             double bestScore = double.MaxValue;
-            foreach (LineGroup group in groups)
+            foreach (List<RawLine> group in groups)
             {
-                double overlap = Math.Min(word.Bottom, group.MaxBottom) - Math.Max(word.Top, group.MinTop);
-                double overlapRatio = overlap / Math.Max(1, Math.Min(word.Height, group.AverageHeight));
-                double centerDiff = Math.Abs(word.CenterY - group.AverageCenterY);
+                double groupTop = group.Min(l => l.Top);
+                double groupBottom = group.Max(l => l.Bottom);
+                double groupHeight = Math.Max(1, groupBottom - groupTop);
+                double groupCenter = (groupTop + groupBottom) / 2;
+                double overlap = Math.Min(line.Bottom, groupBottom) - Math.Max(line.Top, groupTop);
+                double overlapRatio = overlap / Math.Max(1, Math.Min(line.Height, groupHeight));
+                double centerDiff = Math.Abs(line.CenterY - groupCenter);
                 bool sameLine = overlapRatio >= 0.5 ||
-                    centerDiff <= 0.55 * Math.Max(word.Height, group.AverageHeight);
+                    centerDiff <= 0.55 * Math.Max(line.Height, groupHeight);
                 if (sameLine && centerDiff < bestScore)
                 {
                     bestScore = centerDiff;
@@ -1350,22 +2075,23 @@ public static class OcrService
 
             if (best is null)
             {
-                groups.Add(new LineGroup(word));
+                groups.Add(new List<RawLine> { line });
             }
             else
             {
-                best.Add(word);
+                best.Add(line);
             }
         }
 
-        var lines = new List<RawLine>();
-        foreach (LineGroup group in groups.OrderBy(g => g.MinTop).ThenBy(g => g.Words.Min(w => w.Left)))
+        var sorted = new List<RawLine>(lines.Count);
+        foreach (List<RawLine> group in groups
+                     .OrderBy(g => g.Min(l => l.CenterY))
+                     .ThenBy(g => g.Min(l => l.Left)))
         {
-            List<RawWord> ordered = group.Words.OrderBy(w => w.Left).ToList();
-            lines.Add(new RawLine(ordered));
+            sorted.AddRange(group.OrderBy(l => l.Left).ThenBy(l => l.Top));
         }
 
-        return lines;
+        return sorted;
     }
 
     private static (List<OcrLineResult> Lines, List<OcrWordResult> Words) BuildPublicResults(List<RawLine> rawLines)
@@ -1408,10 +2134,11 @@ public static class OcrService
             int lb = words.Max(w => w.Bottom);
             int lw = Math.Max(1, lr - lx);
             int lh = Math.Max(1, lb - ly);
+            string lineText = NormalizeRecognizedLineText(
+                string.IsNullOrWhiteSpace(rawLine.Text) ? JoinWords(rawLine.Words) : rawLine.Text);
             lines.Add(new OcrLineResult
             {
-                Text = NormalizeRecognizedLineText(
-                    string.IsNullOrWhiteSpace(rawLine.Text) ? JoinWords(rawLine.Words) : rawLine.Text),
+                Text = lineText,
                 X = lx,
                 Y = ly,
                 Width = lw,
@@ -1549,6 +2276,52 @@ public static class OcrService
         public OcrProcessingInfo? Processing { get; set; }
     }
 
+    private sealed record DetBox(double X0, double Y0, double X1, double Y1, double Score);
+
+    private sealed class CropItem
+    {
+        public CropItem(byte[] bgra, int width, int height, int globalX0, int globalY0, int globalX1, int globalY1)
+        {
+            Bgra = bgra;
+            Width = width;
+            Height = height;
+            GlobalX0 = globalX0;
+            GlobalY0 = globalY0;
+            GlobalX1 = globalX1;
+            GlobalY1 = globalY1;
+        }
+
+        public byte[] Bgra { get; private set; }
+        public int Width { get; private set; }
+        public int Height { get; private set; }
+        public int GlobalX0 { get; }
+        public int GlobalY0 { get; }
+        public int GlobalX1 { get; }
+        public int GlobalY1 { get; }
+
+        public void Rotate180()
+        {
+            int rowBytes = Width * 4;
+            byte[] rotated = new byte[Bgra.Length];
+            for (int y = 0; y < Height; y++)
+            {
+                int sourceRow = (Height - 1 - y) * rowBytes;
+                int targetRow = y * rowBytes;
+                for (int x = 0; x < Width; x++)
+                {
+                    int src = sourceRow + (Width - 1 - x) * 4;
+                    int dst = targetRow + x * 4;
+                    rotated[dst] = Bgra[src];
+                    rotated[dst + 1] = Bgra[src + 1];
+                    rotated[dst + 2] = Bgra[src + 2];
+                    rotated[dst + 3] = Bgra[src + 3];
+                }
+            }
+
+            Bgra = rotated;
+        }
+    }
+
     private sealed record RawWord(string Text, double Left, double Top, double Width, double Height)
     {
         public double Right => Left + Width;
@@ -1557,45 +2330,29 @@ public static class OcrService
         public double CenterY => Top + Height / 2;
     }
 
-    private sealed record TileOcrResult(List<RawWord> Words, List<RawLine> Lines);
-
     private sealed class RawLine
     {
-        public RawLine(List<RawWord> words, string? text = null)
+        public RawLine(
+            List<RawWord> words, string text, double left, double top, double right, double bottom, double score)
         {
             Words = words;
-            Text = text ?? string.Empty;
+            Text = text;
+            Left = left;
+            Top = top;
+            Right = right;
+            Bottom = bottom;
+            Score = score;
         }
 
         public List<RawWord> Words { get; }
-
         public string Text { get; }
-    }
-
-    private sealed class LineGroup
-    {
-        public LineGroup(RawWord word)
-        {
-            Words.Add(word);
-            MinTop = word.Top;
-            MaxBottom = word.Bottom;
-            AverageHeight = word.Height;
-            AverageCenterY = word.CenterY;
-        }
-
-        public List<RawWord> Words { get; } = new();
-        public double MinTop { get; private set; }
-        public double MaxBottom { get; private set; }
-        public double AverageHeight { get; private set; }
-        public double AverageCenterY { get; private set; }
-
-        public void Add(RawWord word)
-        {
-            Words.Add(word);
-            MinTop = Math.Min(MinTop, word.Top);
-            MaxBottom = Math.Max(MaxBottom, word.Bottom);
-            AverageHeight = Words.Average(w => w.Height);
-            AverageCenterY = Words.Average(w => w.CenterY);
-        }
+        public double Left { get; }
+        public double Top { get; }
+        public double Right { get; }
+        public double Bottom { get; }
+        public double Score { get; }
+        public double Width => Math.Max(1, Right - Left);
+        public double Height => Math.Max(1, Bottom - Top);
+        public double CenterY => (Top + Bottom) / 2;
     }
 }

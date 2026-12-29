@@ -12,6 +12,10 @@ $ErrorActionPreference = "Stop"
 $ProgressPreference = "SilentlyContinue"
 
 $repoRoot = Split-Path -Parent $PSScriptRoot
+if ([string]::IsNullOrWhiteSpace($env:LINGO_OCR_MODEL_DIR)) {
+    $defaultOcrDir = Join-Path $repoRoot "models\ocr"
+    if (Test-Path $defaultOcrDir) { $env:LINGO_OCR_MODEL_DIR = $defaultOcrDir }
+}
 $script:TempDir = Join-Path ([System.IO.Path]::GetTempPath()) ("lingo-cli-tests-" + [Guid]::NewGuid().ToString("N"))
 $script:Passed = 0
 $script:Failed = 0
@@ -209,7 +213,9 @@ function Assert-OcrShape {
     Assert-Equal $Json.fullHeight $FullHeight "$Context fullHeight"
     Assert-Equal $Json.lineCount (@($Json.lines).Count) "$Context lineCount"
     Assert-Equal $Json.wordCount (@($Json.words).Count) "$Context wordCount"
-    Assert-Equal $Json.engine "Windows.Media.Ocr" "$Context engine"
+    Assert-Equal $Json.engine "PP-OCRv4" "$Context engine"
+    Assert-HasProperty $Json.processing "backend" "$Context processing.backend"
+    Assert-True (@("directml", "cpu") -contains [string]$Json.processing.backend) "$Context processing.backend unexpected value $($Json.processing.backend)"
     foreach ($word in @($Json.words)) {
         Assert-ValidBox $word $FullWidth $FullHeight "$Context word"
     }
@@ -838,6 +844,13 @@ try {
         }
         Assert-HasProperty $json "version" "info"
         Assert-HasProperty $json "ocrLanguages" "info"
+        Assert-HasProperty $json "ocrEngine" "info"
+        Assert-Equal $json.ocrEngine "PP-OCRv4" "info ocrEngine"
+        Assert-HasProperty $json "ocrModelTier" "info"
+        Assert-HasProperty $json "ocrModelAvailable" "info"
+        Assert-HasProperty $json "ocrModelDirectory" "info"
+        Assert-HasProperty $json "inferenceCacheIdleMinutes" "info"
+        Assert-Equal $json.inferenceCacheIdleMinutes 60 "info inferenceCacheIdleMinutes"
         Assert-HasProperty $json "screens" "info"
         Assert-HasProperty $json "virtualScreen" "info"
         Assert-HasProperty $json "modelAvailable" "info"
@@ -921,6 +934,26 @@ try {
         Assert-Equal $first.cacheHit $false "first OCR run should miss cache"
         Assert-Equal $second.cacheHit $true "second OCR run should hit cache"
         Assert-Equal $second.text $first.text "cached OCR text should match"
+    }
+
+    Run-Test "ocr_precision_tier_and_shared_backend" {
+        if (-not $script:OcrLanguage) { Skip "no OCR language installed"; return }
+        $json = Get-ActionJson -Chain @{
+            compact = $true
+            steps = @(@{
+                action = "ocr"
+                image = $ocrImage
+                language = $script:OcrLanguage
+                noCache = $true
+                vision = @{ ocrModelTier = "server"; backend = "cpu" }
+            })
+        }
+        Assert-OcrShape $json 1000 420 "ocr_precision_tier"
+        Assert-True ($json.text -match "LINGO") "server tier OCR text should contain LINGO; actual: $($json.text)"
+        Assert-Equal $json.processing.modelTier "server" "server tier modelTier"
+        Assert-Equal $json.processing.backend "cpu" "server tier backend"
+        Assert-True ($json.processing.detModel -match "server") "server tier detModel"
+        Assert-True ($json.processing.recModel -match "server") "server tier recModel"
     }
 
     # ---------------------------------------------------------------------

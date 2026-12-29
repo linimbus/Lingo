@@ -39,7 +39,21 @@ $mcpProject = Join-Path $root "src\Mcp\Lingo.Mcp.csproj"
 $agentProject = Join-Path $root "agent\Lingo.Agent.csproj"
 $skillFile = Join-Path $root "src\SKILL.md"
 $modelSourceDir = Join-Path $root "models"
-$modelFiles = @("icon_detect_v3.onnx", "icon_detect_v3.json", "LICENSE-icon_detect_v3.txt", "README.md")
+$modelFiles = @(
+    "icon_detect_v3.onnx",
+    "icon_detect_v3.json",
+    "LICENSE-icon_detect_v3.txt",
+    "README.md",
+    "ocr\ch_PP-OCRv4_det_infer.onnx",
+    "ocr\ch_PP-OCRv4_rec_infer.onnx",
+    "ocr\ch_PP-OCRv4_det_server_infer.onnx",
+    "ocr\ch_PP-OCRv4_rec_server_infer.onnx",
+    "ocr\ch_ppocr_mobile_v2.0_cls_infer.onnx",
+    "ocr\ppocr_keys_v1.txt",
+    "ocr\LICENSE-PaddleOCR.txt",
+    "ocr\LICENSE-RapidOCR.txt",
+    "ocr\README.md"
+)
 
 function Invoke-Native {
     param([string]$Exe, [string[]]$Arguments, [string]$What)
@@ -178,7 +192,7 @@ if (-not $SkipCli) {
         $entryCount = $archive.Entries.Count
         $skillEntry = $archive.Entries | Where-Object { $_.FullName -match '(^|[\\/])SKILL\.md$' }
         if (-not $skillEntry) { throw "CLI zip is missing SKILL.md" }
-        $modelEntry = $archive.Entries | Where-Object { $_.FullName -match 'icon_detect_v3\.onnx$' }
+        $modelEntry = $archive.Entries | Where-Object { $_.FullName -match '\.onnx$' }
         if ($modelEntry) { throw "CLI zip must not contain model files: $($modelEntry.FullName)" }
     } finally {
         $archive.Dispose()
@@ -267,7 +281,7 @@ if (-not $SkipMcp) {
         $mcpEntryCount = $mcpArchive.Entries.Count
         $exeEntry = $mcpArchive.Entries | Where-Object { $_.FullName -match '(^|[\\/])lingo-mcp\.exe$' }
         if (-not $exeEntry) { throw "MCP zip is missing lingo-mcp.exe" }
-        $modelEntry = $mcpArchive.Entries | Where-Object { $_.FullName -match 'icon_detect_v3\.onnx$' }
+        $modelEntry = $mcpArchive.Entries | Where-Object { $_.FullName -match '\.onnx$' }
         if ($modelEntry) { throw "MCP zip must not contain model files: $($modelEntry.FullName)" }
     } finally {
         $mcpArchive.Dispose()
@@ -333,7 +347,7 @@ if (-not $SkipAgent) {
         $agentEntryCount = $agentArchive.Entries.Count
         $exeEntry = $agentArchive.Entries | Where-Object { $_.FullName -match '(^|[\\/])lingo-agent\.exe$' }
         if (-not $exeEntry) { throw "Agent zip is missing lingo-agent.exe" }
-        $modelEntry = $agentArchive.Entries | Where-Object { $_.FullName -match 'icon_detect_v3\.onnx$' }
+        $modelEntry = $agentArchive.Entries | Where-Object { $_.FullName -match '\.onnx$' }
         if ($modelEntry) { throw "Agent zip must not contain model files: $($modelEntry.FullName)" }
     } finally {
         $agentArchive.Dispose()
@@ -347,7 +361,10 @@ $modelEntryCount = 0
 if (-not $SkipModels) {
     New-Item -ItemType Directory -Path (Join-Path $modelStageDir "Models") -Force | Out-Null
     foreach ($name in $modelFiles) {
-        Copy-Item -Path (Join-Path $modelSourceDir $name) -Destination (Join-Path $modelStageDir "Models\$name") -Force
+        $destination = Join-Path $modelStageDir "Models\$name"
+        $parent = Split-Path -Parent $destination
+        if (-not (Test-Path $parent)) { New-Item -ItemType Directory -Path $parent -Force | Out-Null }
+        Copy-Item -Path (Join-Path $modelSourceDir $name) -Destination $destination -Force
     }
 
     if (Test-Path $modelZipPath) { Remove-Item -Force $modelZipPath }
@@ -372,7 +389,8 @@ if (-not $SkipModels) {
     foreach ($name in $modelFiles) {
         $fileHash = (Get-FileHash -Algorithm SHA256 -Path (Join-Path $modelSourceDir $name)).Hash.ToLowerInvariant()
         $comma = if ($fileIndex -lt ($modelFiles.Count - 1)) { "," } else { "" }
-        $manifestLines += ("    `"Models/{0}`": `"{1}`"{2}" -f $name, $fileHash, $comma)
+        $manifestName = $name.Replace('\', '/')
+        $manifestLines += ("    `"Models/{0}`": `"{1}`"{2}" -f $manifestName, $fileHash, $comma)
         $fileIndex++
     }
     $manifestLines += @("  }", "}")
@@ -385,9 +403,12 @@ if (-not $SkipModels) {
     $modelArchive = [System.IO.Compression.ZipFile]::OpenRead($modelZipPath)
     try {
         $modelEntryCount = $modelArchive.Entries.Count
-        $modelEntry = $modelArchive.Entries | Where-Object { $_.FullName -match '(^|[\\/])Models[\\/]icon_detect_v3\.onnx$' }
-        if (-not $modelEntry) {
-            throw "Model zip is missing Models/icon_detect_v3.onnx"
+        foreach ($requiredModel in @("icon_detect_v3.onnx", "ocr/ch_PP-OCRv4_det_infer.onnx", "ocr/ch_PP-OCRv4_rec_infer.onnx", "ocr/ch_PP-OCRv4_det_server_infer.onnx", "ocr/ch_PP-OCRv4_rec_server_infer.onnx", "ocr/ch_ppocr_mobile_v2.0_cls_infer.onnx")) {
+            $requiredPattern = '(^|[\\/])Models[\\/]' + (($requiredModel -replace '/', '[\\/]') -replace '\.', '\.') + '$'
+            $requiredEntry = $modelArchive.Entries | Where-Object { $_.FullName -match $requiredPattern }
+            if (-not $requiredEntry) {
+                throw "Model zip is missing Models/$requiredModel"
+            }
         }
     } finally {
         $modelArchive.Dispose()

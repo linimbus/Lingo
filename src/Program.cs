@@ -258,6 +258,10 @@ public static partial class Program
         settings.ElementCacheDirectory = (settings.ElementCacheDirectory ?? string.Empty).Trim();
         settings.ElementCacheMaxFiles = ElementDetectionService.NormalizeElementCacheMaxFiles(settings.ElementCacheMaxFiles);
         settings.OcrCacheMaxFiles = OcrService.NormalizeOcrCacheMaxFiles(settings.OcrCacheMaxFiles);
+        settings.OcrModelTier = OcrService.NormalizeModelTier(settings.OcrModelTier);
+        settings.OcrModelDirectory = (settings.OcrModelDirectory ?? string.Empty).Trim();
+        settings.InferenceCacheIdleMinutes =
+            OnnxInferenceRuntime.NormalizeIdleMinutes(settings.InferenceCacheIdleMinutes);
         settings.OcrDefaultLanguage = (settings.OcrDefaultLanguage ?? string.Empty).Trim();
         if (string.Equals(settings.OcrDefaultLanguage, "auto", StringComparison.OrdinalIgnoreCase))
         {
