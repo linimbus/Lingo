@@ -213,7 +213,7 @@ function Assert-OcrShape {
     Assert-Equal $Json.fullHeight $FullHeight "$Context fullHeight"
     Assert-Equal $Json.lineCount (@($Json.lines).Count) "$Context lineCount"
     Assert-Equal $Json.wordCount (@($Json.words).Count) "$Context wordCount"
-    Assert-Equal $Json.engine "PP-OCRv4" "$Context engine"
+    Assert-True ([string]$Json.engine -match '^PP-OCRv[56]$') "$Context engine unexpected: $($Json.engine)"
     Assert-HasProperty $Json.processing "backend" "$Context processing.backend"
     Assert-True (@("directml", "cpu") -contains [string]$Json.processing.backend) "$Context processing.backend unexpected value $($Json.processing.backend)"
     foreach ($word in @($Json.words)) {
@@ -845,8 +845,15 @@ try {
         Assert-HasProperty $json "version" "info"
         Assert-HasProperty $json "ocrLanguages" "info"
         Assert-HasProperty $json "ocrEngine" "info"
-        Assert-Equal $json.ocrEngine "PP-OCRv4" "info ocrEngine"
+        Assert-Equal $json.ocrEngine "PP-OCRv6" "info ocrEngine"
+        Assert-HasProperty $json "ocrModelVersion" "info"
+        Assert-Equal $json.ocrModelVersion "PP-OCRv6" "info ocrModelVersion"
         Assert-HasProperty $json "ocrModelTier" "info"
+        Assert-Equal $json.ocrModelTier "small" "info ocrModelTier"
+        Assert-HasProperty $json "ocrModelTiers" "info"
+        Assert-True (@($json.ocrModelTiers) -contains "small") "info ocrModelTiers missing small"
+        Assert-True (@($json.ocrModelTiers) -contains "mobile") "info ocrModelTiers missing mobile"
+        Assert-True (@($json.ocrModelTiers) -contains "server") "info ocrModelTiers missing server"
         Assert-HasProperty $json "ocrModelAvailable" "info"
         Assert-HasProperty $json "ocrModelDirectory" "info"
         Assert-HasProperty $json "inferenceCacheIdleMinutes" "info"
@@ -936,24 +943,33 @@ try {
         Assert-Equal $second.text $first.text "cached OCR text should match"
     }
 
-    Run-Test "ocr_precision_tier_and_shared_backend" {
+    Run-Test "ocr_model_tiers_small_mobile_server" {
         if (-not $script:OcrLanguage) { Skip "no OCR language installed"; return }
-        $json = Get-ActionJson -Chain @{
-            compact = $true
-            steps = @(@{
-                action = "ocr"
-                image = $ocrImage
-                language = $script:OcrLanguage
-                noCache = $true
-                vision = @{ ocrModelTier = "server"; backend = "cpu" }
-            })
+        $tiers = @(
+            @{ Tier = "small"; Version = "PP-OCRv6"; Det = "PP-OCRv6_det_small.onnx"; Rec = "PP-OCRv6_rec_small.onnx" },
+            @{ Tier = "mobile"; Version = "PP-OCRv5"; Det = "ch_PP-OCRv5_det_mobile.onnx"; Rec = "ch_PP-OCRv5_rec_mobile.onnx" },
+            @{ Tier = "server"; Version = "PP-OCRv5"; Det = "ch_PP-OCRv5_det_server.onnx"; Rec = "ch_PP-OCRv5_rec_server.onnx" }
+        )
+        foreach ($case in $tiers) {
+            $json = Get-ActionJson -Chain @{
+                compact = $true
+                steps = @(@{
+                    action = "ocr"
+                    image = $ocrImage
+                    language = $script:OcrLanguage
+                    noCache = $true
+                    vision = @{ ocrModelTier = $case.Tier; backend = "cpu" }
+                })
+            }
+            Assert-OcrShape $json 1000 420 ("ocr_tier_" + $case.Tier)
+            Assert-True ($json.text -match "LINGO") "$($case.Tier) tier OCR text should contain LINGO; actual: $($json.text)"
+            Assert-Equal $json.engine $case.Version "$($case.Tier) tier engine"
+            Assert-Equal $json.processing.modelTier $case.Tier "$($case.Tier) tier modelTier"
+            Assert-Equal $json.processing.modelVersion $case.Version "$($case.Tier) tier modelVersion"
+            Assert-Equal $json.processing.backend "cpu" "$($case.Tier) tier backend"
+            Assert-Equal $json.processing.detModel $case.Det "$($case.Tier) tier detModel"
+            Assert-Equal $json.processing.recModel $case.Rec "$($case.Tier) tier recModel"
         }
-        Assert-OcrShape $json 1000 420 "ocr_precision_tier"
-        Assert-True ($json.text -match "LINGO") "server tier OCR text should contain LINGO; actual: $($json.text)"
-        Assert-Equal $json.processing.modelTier "server" "server tier modelTier"
-        Assert-Equal $json.processing.backend "cpu" "server tier backend"
-        Assert-True ($json.processing.detModel -match "server") "server tier detModel"
-        Assert-True ($json.processing.recModel -match "server") "server tier recModel"
     }
 
     # ---------------------------------------------------------------------

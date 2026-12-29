@@ -24,7 +24,7 @@ description: Windows built-in local vision (OCR + UI element detection) and GUI 
 ```
 
 - `steps` 必填，1~1000 步。
-- `vision`：全局视觉配置，可被单步 `vision` 覆盖。OCR 基于 PP-OCRv4 多精度模型（`ocrModelTier`: `mobile` 默认 / `server` 高精度），与元素识别共用 ONNX Runtime 后端（`backend`: `auto` 默认 DirectML GPU 优先并自动回退 CPU），推理会话在最后一次调用后空闲 60 分钟释放（`inferenceCacheIdleMinutes`: 0 表示不清理）。
+- `vision`：全局视觉配置，可被单步 `vision` 覆盖。OCR 基于 PP-OCRv5/PP-OCRv6 多档位模型（`ocrModelTier`: `small` 默认=PP-OCRv6 small / `mobile`=PP-OCRv5 mobile 快速 / `server`=PP-OCRv5 server 高精度），与元素识别共用 ONNX Runtime 后端（`backend`: `auto` 默认 DirectML GPU 优先并自动回退 CPU），推理会话在最后一次调用后空闲 60 分钟释放（`inferenceCacheIdleMinutes`: 0 表示不清理）。
 - `window`：全局窗口选择器，可被单步 `window` 覆盖。
 - `delayMs`：步骤间默认延迟（毫秒，或 `{ "min": 0, "max": 200 }`）。
 - `stopOnError`：默认 `true`。

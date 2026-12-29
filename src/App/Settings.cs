@@ -46,13 +46,16 @@ public sealed class AppSettings
 
     public int OcrCacheMaxFiles { get; set; } = OcrService.DefaultOcrCacheMaxFiles;
 
-    /// <summary>PP-OCR precision tier: mobile (fast/default) or server (high precision).</summary>
-    public string OcrModelTier { get; set; } = "mobile";
+    /// <summary>
+    /// PP-OCR model tier: small (PP-OCRv6 small, default), mobile (PP-OCRv5 mobile)
+    /// or server (PP-OCRv5 server, high precision).
+    /// </summary>
+    public string OcrModelTier { get; set; } = OcrService.DefaultModelTier;
 
     /// <summary>Optional directory containing PP-OCR ONNX models (empty = search Models\ocr folders).</summary>
     public string OcrModelDirectory { get; set; } = string.Empty;
 
-    /// <summary>Default OCR language tag; PP-OCRv4 ch supports zh + en, empty/auto = auto detect.</summary>
+    /// <summary>Default OCR language tag; PP-OCR ch models support zh + en, empty/auto = auto detect.</summary>
     public string OcrDefaultLanguage { get; set; } = string.Empty;
 
     /// <summary>

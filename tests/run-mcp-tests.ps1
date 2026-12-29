@@ -194,7 +194,7 @@ try {
         dataDirectory = $dataDir
         ocrCacheEnabled = $true
         elementCacheEnabled = $true
-        ocrModelTier = "mobile"
+        ocrModelTier = "small"
         ocrModelDirectory = ""
         elementModelPath = ""
         inferenceBackend = "auto"
@@ -279,6 +279,11 @@ try {
         Assert-Equal $call.Inner.steps[0].action "info" "info step action"
         Assert-Equal $call.Inner.steps[0].ok $true "info step ok"
         Assert-Equal $call.Inner.steps[0].dataDirectory $dataDir "info dataDirectory"
+        Assert-Equal $call.Inner.steps[0].ocrModelTier "small" "info ocrModelTier"
+        Assert-Equal $call.Inner.steps[0].ocrEngine "PP-OCRv6" "info ocrEngine"
+        Assert-True (@($call.Inner.steps[0].ocrModelTiers) -contains "small") "info ocrModelTiers small"
+        Assert-True (@($call.Inner.steps[0].ocrModelTiers) -contains "mobile") "info ocrModelTiers mobile"
+        Assert-True (@($call.Inner.steps[0].ocrModelTiers) -contains "server") "info ocrModelTiers server"
         Assert-True ($null -ne $call.Tool.structuredContent) "structuredContent present"
         Assert-Equal $call.Tool.structuredContent.ok $true "structuredContent ok"
     }
@@ -289,7 +294,7 @@ try {
         $settings = Get-Content -Path $settingsPath -Raw -Encoding UTF8 | ConvertFrom-Json
         Assert-Equal $settings.ocrCacheEnabled $true "ocrCacheEnabled"
         Assert-Equal $settings.elementCacheEnabled $true "elementCacheEnabled"
-        Assert-Equal $settings.ocrModelTier "mobile" "ocrModelTier"
+        Assert-Equal $settings.ocrModelTier "small" "ocrModelTier"
         Assert-Equal $settings.elementDetectionBackend "auto" "elementDetectionBackend"
         Assert-Equal $settings.useDirectML $true "useDirectML"
         Assert-Equal $settings.inferenceCacheIdleMinutes 60 "inferenceCacheIdleMinutes"
@@ -299,7 +304,7 @@ try {
     Run-Test "shared_ppocr_chain_works" {
         $fixture = Join-Path $repoRoot "tests\fixtures\screenshots\login-en.png"
         if (-not (Test-Path $fixture)) { return }
-        if (-not (Test-Path (Join-Path $repoRoot "models\ocr\ch_PP-OCRv4_det_infer.onnx"))) { return }
+        if (-not (Test-Path (Join-Path $repoRoot "models\ocr\PP-OCRv6_det_small.onnx"))) { return }
         $call = Invoke-ToolCall -Token $script:Token -Id 6 -Arguments ([ordered]@{
             compact = $true
             steps = @(@{
@@ -311,8 +316,20 @@ try {
         })
         Assert-Equal $call.Tool.isError $false "OCR isError"
         Assert-Equal $call.Inner.ok $true "OCR ok"
-        Assert-Equal $call.Inner.steps[0].engine "PP-OCRv4" "OCR engine"
+        Assert-Equal $call.Inner.steps[0].engine "PP-OCRv6" "OCR engine"
+        Assert-Equal $call.Inner.steps[0].processing.modelTier "small" "OCR modelTier"
         Assert-True ([string]$call.Inner.steps[0].text -match "LINGO") "OCR text should contain LINGO"
+
+        $optionCall = Invoke-ToolCall -Token $script:Token -Id 7 -Arguments ([ordered]@{
+            compact = $true
+            steps = @(@{
+                action = "info"
+                vision = @{ ocrModelTier = "server" }
+            })
+        })
+        Assert-Equal $optionCall.Inner.ok $true "OCR option info ok"
+        Assert-Equal $optionCall.Inner.steps[0].ocrModelTier "server" "OCR option tier"
+        Assert-Equal $optionCall.Inner.steps[0].ocrEngine "PP-OCRv5" "OCR option engine"
     }
 
     Run-Test "dry_run_visual_chain" {

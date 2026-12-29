@@ -71,7 +71,8 @@ public sealed record OcrProcessingInfo
     public string Backend { get; init; } = "cpu";
     public string RequestedBackend { get; init; } = "directml";
     public bool BackendFallback { get; init; }
-    public string ModelTier { get; init; } = "mobile";
+    public string ModelVersion { get; init; } = "PP-OCR";
+    public string ModelTier { get; init; } = "small";
     public string DetModel { get; init; } = string.Empty;
     public string RecModel { get; init; } = string.Empty;
     public string ClsModel { get; init; } = string.Empty;
@@ -112,6 +113,7 @@ public sealed record OcrResultData
 public sealed record OcrModelFiles
 {
     public required string Tier { get; init; }
+    public required string Version { get; init; }
     public required string Directory { get; init; }
     public required string DetModelPath { get; init; }
     public required string RecModelPath { get; init; }
@@ -330,27 +332,44 @@ public static class OcrTextSearch
 }
 
 /// <summary>
-/// PP-OCRv4 text recognition running on the shared ONNX Runtime inference backend.
-/// Supports bundled mobile (fast) and server (high precision) detection/recognition models,
-/// DBNet text detection, 180-degree text direction classification and CTC recognition.
-/// DirectML GPU acceleration is attempted first with automatic CPU fallback, and model sessions
-/// share the idle cache in <see cref="OnnxInferenceRuntime"/>.
+/// PP-OCR text recognition running on the shared ONNX Runtime inference backend.
+/// Model tiers: small = PP-OCRv6 small (default, high accuracy), mobile = PP-OCRv5 mobile
+/// (fast), server = PP-OCRv5 server (highest accuracy). Uses DBNet text detection,
+/// 180-degree direction classification and CTC recognition. DirectML GPU acceleration is
+/// attempted first with automatic CPU fallback, and model sessions share the idle cache in
+/// <see cref="OnnxInferenceRuntime"/>.
 /// </summary>
 public static class OcrService
 {
-    public const string EngineName = "PP-OCRv4";
-    public const string DefaultModelTier = "mobile";
-    public const string FastModelTier = "mobile";
-    public const string HighPrecisionModelTier = "server";
+    public const string EngineName = "PP-OCR";
+    public const string DefaultModelTier = SmallModelTier;
+    public const string SmallModelTier = "small";
+    public const string MobileModelTier = "mobile";
+    public const string ServerModelTier = "server";
 
-    public const string MobileDetModelName = "ch_PP-OCRv4_det_infer.onnx";
-    public const string MobileRecModelName = "ch_PP-OCRv4_rec_infer.onnx";
-    public const string ServerDetModelName = "ch_PP-OCRv4_det_server_infer.onnx";
-    public const string ServerRecModelName = "ch_PP-OCRv4_rec_server_infer.onnx";
+    // PP-OCRv6 small (default tier).
+    public const string SmallDetModelName = "PP-OCRv6_det_small.onnx";
+    public const string SmallRecModelName = "PP-OCRv6_rec_small.onnx";
+    public const string V6DictionaryFileName = "ppocrv6_dict.txt";
+
+    // PP-OCRv5 mobile / server tiers.
+    public const string MobileDetModelName = "ch_PP-OCRv5_det_mobile.onnx";
+    public const string MobileRecModelName = "ch_PP-OCRv5_rec_mobile.onnx";
+    public const string ServerDetModelName = "ch_PP-OCRv5_det_server.onnx";
+    public const string ServerRecModelName = "ch_PP-OCRv5_rec_server.onnx";
+    public const string V5DictionaryFileName = "ppocrv5_dict.txt";
+
+    // Legacy PP-OCRv4 names used only as a custom-directory fallback for mobile/server.
+    public const string LegacyMobileDetModelName = "ch_PP-OCRv4_det_infer.onnx";
+    public const string LegacyMobileRecModelName = "ch_PP-OCRv4_rec_infer.onnx";
+    public const string LegacyServerDetModelName = "ch_PP-OCRv4_det_server_infer.onnx";
+    public const string LegacyServerRecModelName = "ch_PP-OCRv4_rec_server_infer.onnx";
+    public const string LegacyDictionaryFileName = "ppocr_keys_v1.txt";
+
     public const string ClsModelName = "ch_ppocr_mobile_v2.0_cls_infer.onnx";
-    public const string DictionaryFileName = "ppocr_keys_v1.txt";
+    public const string DictionaryFileName = V6DictionaryFileName;
 
-    private const int OcrCacheFormatVersion = 4;
+    private const int OcrCacheFormatVersion = 5;
     private const int MaxCacheEntries = 64;
     private const int OcrDiskCachePruneInterval = 64;
 
@@ -358,7 +377,7 @@ public static class OcrService
     public const int MinOcrCacheMaxFiles = 1;
     public const int MaxOcrCacheMaxFiles = 1_000_000;
 
-    // Detection tiling and DBNet parameters (RapidOCR PP-OCRv4 defaults).
+    // Detection tiling and DBNet parameters (RapidOCR PP-OCRv5/v6 defaults).
     private const int TileMaxWidth = 1920;
     private const int TileMaxHeight = 1200;
     private const int TileOverlapSourcePixels = 160;
@@ -397,9 +416,22 @@ public static class OcrService
     public static string NormalizeModelTier(string? tier)
     {
         string value = (tier ?? DefaultModelTier).Trim().ToLowerInvariant();
-        return value is HighPrecisionModelTier or "high" or "accurate" or "server"
-            ? HighPrecisionModelTier
-            : FastModelTier;
+        return value switch
+        {
+            "mobile" or "fast" or "v5-mobile" or "v5_mobile" or "ppocrv5-mobile" or "pp-ocrv5-mobile"
+                or "v5" or "ppocrv5" or "pp-ocrv5" => MobileModelTier,
+            "server" or "high" or "accurate" or "v5-server" or "v5_server" or "ppocrv5-server"
+                or "pp-ocrv5-server" => ServerModelTier,
+            "small" or "default" or "v6" or "ppocrv6" or "pp-ocrv6" or "v6-small" or "v6_small"
+                or "ppocrv6-small" or "pp-ocrv6-small" or "auto" => SmallModelTier,
+            _ => SmallModelTier,
+        };
+    }
+
+    /// <summary>Returns the engine version associated with a tier (for diagnostics/UI).</summary>
+    public static string GetModelVersionForTier(string? tier)
+    {
+        return NormalizeModelTier(tier) == SmallModelTier ? "PP-OCRv6" : "PP-OCRv5";
     }
 
     /// <summary>OCR cache subdirectory under the configured element cache directory.</summary>
@@ -429,7 +461,7 @@ public static class OcrService
                 tag.StartsWith(requested.Split('-')[0] + "-", StringComparison.OrdinalIgnoreCase));
     }
 
-    /// <summary>True when auto/empty or a PP-OCRv4 Chinese/English language tag is requested.</summary>
+    /// <summary>True when auto/empty or a PP-OCRv5/v6 Chinese/English language tag is requested.</summary>
     public static bool IsLanguageAvailable(string? requestedLanguage)
     {
         if (string.IsNullOrWhiteSpace(requestedLanguage) ||
@@ -441,13 +473,13 @@ public static class OcrService
         return ResolveAvailableLanguage(requestedLanguage) is not null;
     }
 
-    /// <summary>Resolves the PP-OCR model files for the configured precision tier.</summary>
+    /// <summary>Resolves the PP-OCR model files for the configured tier (small / mobile / server).</summary>
     public static OcrModelFiles ResolveModelFiles(AppSettings? settings)
     {
         string tier = NormalizeModelTier(
             FirstNonEmpty(Environment.GetEnvironmentVariable("LINGO_OCR_TIER"), settings?.OcrModelTier));
-        string detName = tier == HighPrecisionModelTier ? ServerDetModelName : MobileDetModelName;
-        string recName = tier == HighPrecisionModelTier ? ServerRecModelName : MobileRecModelName;
+        List<OcrProfileSpec> candidates = GetProfileCandidates(tier);
+        OcrProfileSpec primary = candidates[0];
 
         string configuredDir = FirstNonEmpty(
             Environment.GetEnvironmentVariable("LINGO_OCR_MODEL_DIR"), settings?.OcrModelDirectory).Trim().Trim('"');
@@ -472,14 +504,14 @@ public static class OcrService
                     continue;
                 }
 
-                OcrModelFiles? resolved = TryResolveModelFiles(candidateDir, tier, detName, recName);
+                OcrModelFiles? resolved = TryResolveModelFiles(candidateDir, candidates);
                 if (resolved is not null)
                 {
                     return resolved;
                 }
 
                 throw new OcrException(
-                    $"OCR 模型目录缺少 {tier} 精度模型文件。目录：{candidateDir}，需要 {detName}、{recName}、{ClsModelName}。");
+                    $"OCR 模型目录缺少 {tier} 档位模型文件。目录：{candidateDir}，需要 {primary.DetName}、{primary.RecName}、{ClsModelName}。");
             }
 
             throw new OcrException(
@@ -495,7 +527,7 @@ public static class OcrService
         };
         foreach (string dir in searchDirs.Distinct(StringComparer.OrdinalIgnoreCase))
         {
-            OcrModelFiles? resolved = TryResolveModelFiles(dir, tier, detName, recName);
+            OcrModelFiles? resolved = TryResolveModelFiles(dir, candidates);
             if (resolved is not null)
             {
                 return resolved;
@@ -503,44 +535,81 @@ public static class OcrService
         }
 
         throw new OcrException(
-            $"未找到 PP-OCRv4 {tier} 精度 OCR 模型（{detName}、{recName}、{ClsModelName}）。" +
+            $"未找到 {primary.Version} {tier} 档位 OCR 模型（{primary.DetName}、{primary.RecName}、{ClsModelName}）。" +
             "请将模型包解压到程序目录的 Models\\ocr 文件夹、应用数据目录 Models\\ocr，" +
-            "或在 settings.json 中设置 ocrModelDirectory / 环境变量 LINGO_OCR_MODEL_DIR。");
+            "或在 settings.json 中设置 ocrModelTier / ocrModelDirectory / 环境变量 LINGO_OCR_TIER、LINGO_OCR_MODEL_DIR。");
     }
 
-    private static OcrModelFiles? TryResolveModelFiles(string directory, string tier, string detName, string recName)
+    private static OcrModelFiles? TryResolveModelFiles(
+        string directory, IReadOnlyList<OcrProfileSpec> candidates)
     {
         if (!Directory.Exists(directory))
         {
             return null;
         }
 
-        string det = Path.Combine(directory, detName);
-        string rec = Path.Combine(directory, recName);
         string cls = Path.Combine(directory, ClsModelName);
-        if (!File.Exists(det) || !File.Exists(rec) || !File.Exists(cls))
+        if (!File.Exists(cls))
         {
             return null;
         }
 
-        string? dictionary = File.Exists(Path.Combine(directory, DictionaryFileName))
-            ? Path.Combine(directory, DictionaryFileName)
-            : null;
-        string stamp = BuildModelStamp(tier, det, rec, cls, dictionary);
-        return new OcrModelFiles
+        foreach (OcrProfileSpec spec in candidates)
         {
-            Tier = tier,
-            Directory = Path.GetFullPath(directory),
-            DetModelPath = Path.GetFullPath(det),
-            RecModelPath = Path.GetFullPath(rec),
-            ClsModelPath = Path.GetFullPath(cls),
-            DictionaryPath = dictionary is null ? null : Path.GetFullPath(dictionary),
-            Stamp = stamp,
+            string det = Path.Combine(directory, spec.DetName);
+            string rec = Path.Combine(directory, spec.RecName);
+            if (!File.Exists(det) || !File.Exists(rec))
+            {
+                continue;
+            }
+
+            string dictPath = Path.Combine(directory, spec.DictName);
+            string? dictionary = File.Exists(dictPath) ? dictPath : null;
+            string stamp = BuildModelStamp(spec.Tier, spec.Version, det, rec, cls, dictionary);
+            return new OcrModelFiles
+            {
+                Tier = spec.Tier,
+                Version = spec.Version,
+                Directory = Path.GetFullPath(directory),
+                DetModelPath = Path.GetFullPath(det),
+                RecModelPath = Path.GetFullPath(rec),
+                ClsModelPath = Path.GetFullPath(cls),
+                DictionaryPath = dictionary is null ? null : Path.GetFullPath(dictionary),
+                Stamp = stamp,
+            };
+        }
+
+        return null;
+    }
+
+    private static List<OcrProfileSpec> GetProfileCandidates(string tier)
+    {
+        if (tier == MobileModelTier)
+        {
+            return new List<OcrProfileSpec>
+            {
+                new(MobileModelTier, "PP-OCRv5", MobileDetModelName, MobileRecModelName, V5DictionaryFileName),
+                new(MobileModelTier, "PP-OCRv4", LegacyMobileDetModelName, LegacyMobileRecModelName, LegacyDictionaryFileName),
+            };
+        }
+
+        if (tier == ServerModelTier)
+        {
+            return new List<OcrProfileSpec>
+            {
+                new(ServerModelTier, "PP-OCRv5", ServerDetModelName, ServerRecModelName, V5DictionaryFileName),
+                new(ServerModelTier, "PP-OCRv4", LegacyServerDetModelName, LegacyServerRecModelName, LegacyDictionaryFileName),
+            };
+        }
+
+        return new List<OcrProfileSpec>
+        {
+            new(SmallModelTier, "PP-OCRv6", SmallDetModelName, SmallRecModelName, V6DictionaryFileName),
         };
     }
 
     private static string BuildModelStamp(
-        string tier, string det, string rec, string cls, string? dictionary)
+        string tier, string version, string det, string rec, string cls, string? dictionary)
     {
         static string FileStamp(string path)
         {
@@ -549,7 +618,7 @@ public static class OcrService
         }
 
         return string.Join(
-            "|", tier, FileStamp(det), FileStamp(rec), FileStamp(cls),
+            "|", version, tier, FileStamp(det), FileStamp(rec), FileStamp(cls),
             dictionary is null ? "nodict" : FileStamp(dictionary));
     }
 
@@ -644,7 +713,7 @@ public static class OcrService
             return match;
         }
 
-        // PP-OCRv4 ch models can still recognize Latin/CJK text; keep the requested tag as-is.
+        // PP-OCRv5/v6 ch models can still recognize Latin/CJK text; keep the requested tag as-is.
         return requested;
     }
 
@@ -959,7 +1028,9 @@ public static class OcrService
             FullWidth = content.FullWidth,
             FullHeight = content.FullHeight,
             Language = content.Language,
-            Engine = EngineName,
+            Engine = string.IsNullOrWhiteSpace(content.Processing.ModelVersion)
+                ? EngineName
+                : content.Processing.ModelVersion,
             CoordinateSpace = "remote-screen-pixels",
             Processing = content.Processing,
             CacheHit = cacheHit,
@@ -1070,12 +1141,13 @@ public static class OcrService
                 Scale = 1.0,
                 TileCount = tileCount,
                 FallbackUsed = fallbackUsed,
-                Preprocess = "ppocr-v4-db-det+cls+ctc-rec",
+                Preprocess = "ppocr-db-det+cls+ctc-rec",
                 MaxImageDimension = Math.Max(TileMaxWidth, TileMaxHeight),
                 DurationMs = duration,
                 Backend = detLease.Backend,
                 RequestedBackend = detLease.RequestedBackend,
                 BackendFallback = detLease.BackendFallback || recLease.BackendFallback || clsLease.BackendFallback,
+                ModelVersion = models.Version,
                 ModelTier = models.Tier,
                 DetModel = Path.GetFileName(models.DetModelPath),
                 RecModel = Path.GetFileName(models.RecModelPath),
@@ -1150,7 +1222,7 @@ public static class OcrService
         {
             throw new OcrException(
                 $"PP-OCR 识别模型字符表不匹配：模型输出 {expectedClasses} 类，字符表 {labels.Count} 项。" +
-                "请确认使用匹配的 ppocr_keys_v1.txt 或完整 RapidOCR ONNX 识别模型。");
+                "请确认模型与同档位的字符表文件匹配（ppocrv5_dict.txt / ppocrv6_dict.txt）或使用完整 RapidOCR ONNX 识别模型。");
         }
 
         return labels;
@@ -1245,9 +1317,10 @@ public static class OcrService
             {
                 int p = pixelRow + x * 4;
                 int index = row + x;
-                input[index] = resized[p + 2] / 127.5f - 1f;          // R
+                // PaddleOCR / RapidOCR models are trained with OpenCV BGR channel order.
+                input[index] = resized[p] / 127.5f - 1f;              // B
                 input[plane + index] = resized[p + 1] / 127.5f - 1f;  // G
-                input[plane * 2 + index] = resized[p] / 127.5f - 1f;  // B
+                input[plane * 2 + index] = resized[p + 2] / 127.5f - 1f;  // R
             }
         }
 
@@ -1504,8 +1577,39 @@ public static class OcrService
             return new List<RawLine>();
         }
 
-        ClassifyCrops180(clsLease, crops, ct);
+        bool[] rotateHints = ClassifyCrops180Hints(clsLease, crops, ct);
         List<(string Text, float Score)> recognized = RecognizeCrops(recLease, crops, characters, ct);
+
+        // The lightweight 0/180 classifier can be confused by colored badges or unusual
+        // backgrounds. Never blindly flip based on it: re-run uncertain / empty lines in the
+        // rotated orientation and keep whichever orientation the recognizer scores higher.
+        var retryIndexes = new List<int>();
+        for (int i = 0; i < crops.Count; i++)
+        {
+            bool empty = string.IsNullOrWhiteSpace(recognized[i].Text);
+            if (empty || recognized[i].Score < 0.75f || (rotateHints[i] && recognized[i].Score < 0.90f))
+            {
+                retryIndexes.Add(i);
+            }
+        }
+
+        if (retryIndexes.Count > 0)
+        {
+            List<CropItem> rotated = retryIndexes.Select(i => crops[i].RotatedCopy180()).ToList();
+            List<(string Text, float Score)> rotatedResults = RecognizeCrops(recLease, rotated, characters, ct);
+            for (int j = 0; j < retryIndexes.Count; j++)
+            {
+                int index = retryIndexes[j];
+                bool rotatedHasText = !string.IsNullOrWhiteSpace(rotatedResults[j].Text);
+                if (rotatedHasText &&
+                    (string.IsNullOrWhiteSpace(recognized[index].Text) ||
+                     rotatedResults[j].Score > recognized[index].Score))
+                {
+                    recognized[index] = rotatedResults[j];
+                }
+            }
+        }
+
         var lines = new List<RawLine>(crops.Count);
         for (int i = 0; i < crops.Count; i++)
         {
@@ -1532,8 +1636,9 @@ public static class OcrService
         return lines;
     }
 
-    private static void ClassifyCrops180(OnnxModelLease lease, List<CropItem> crops, CancellationToken ct)
+    private static bool[] ClassifyCrops180Hints(OnnxModelLease lease, List<CropItem> crops, CancellationToken ct)
     {
+        var hints = new bool[crops.Count];
         InferenceSession session = lease.Session;
         string inputName = session.InputMetadata.Keys.First();
         for (int start = 0; start < crops.Count; start += ClsBatchSize)
@@ -1593,12 +1698,11 @@ public static class OcrService
             {
                 float prob0 = probs[n * 2];
                 float prob1 = probs[n * 2 + 1];
-                if (prob1 > prob0 && prob1 > ClsThresh)
-                {
-                    crops[start + n].Rotate180();
-                }
+                hints[start + n] = prob1 > prob0 && prob1 > ClsThresh;
             }
         }
+
+        return hints;
     }
 
     private static List<(string Text, float Score)> RecognizeCrops(
@@ -1736,9 +1840,10 @@ public static class OcrService
             {
                 int p = pixelRow + x * 4;
                 int index = row + x;
-                destination[rBase + index] = resizedBgra[p + 2] / 127.5f - 1f;
-                destination[gBase + index] = resizedBgra[p + 1] / 127.5f - 1f;
+                // PP-OCR models expect BGR channel order (matching OpenCV/PaddleOCR).
                 destination[bBase + index] = resizedBgra[p] / 127.5f - 1f;
+                destination[gBase + index] = resizedBgra[p + 1] / 127.5f - 1f;
+                destination[rBase + index] = resizedBgra[p + 2] / 127.5f - 1f;
             }
         }
     }
@@ -2276,6 +2381,8 @@ public static class OcrService
         public OcrProcessingInfo? Processing { get; set; }
     }
 
+    private sealed record OcrProfileSpec(string Tier, string Version, string DetName, string RecName, string DictName);
+
     private sealed record DetBox(double X0, double Y0, double X1, double Y1, double Score);
 
     private sealed class CropItem
@@ -2299,7 +2406,7 @@ public static class OcrService
         public int GlobalX1 { get; }
         public int GlobalY1 { get; }
 
-        public void Rotate180()
+        public CropItem RotatedCopy180()
         {
             int rowBytes = Width * 4;
             byte[] rotated = new byte[Bgra.Length];
@@ -2318,7 +2425,7 @@ public static class OcrService
                 }
             }
 
-            Bgra = rotated;
+            return new CropItem(rotated, Width, Height, GlobalX0, GlobalY0, GlobalX1, GlobalY1);
         }
     }
 

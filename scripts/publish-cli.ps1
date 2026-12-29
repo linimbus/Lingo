@@ -10,7 +10,7 @@
 #
 # Usage:
 #   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\publish-cli.ps1
-#   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\publish-cli.ps1 -Version 1.4.0
+#   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\publish-cli.ps1 -Version 1.5.0
 #   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\publish-cli.ps1 -CpuOnly
 #   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\publish-cli.ps1 -SkipModels
 #   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\publish-cli.ps1 -SkipCli
@@ -44,12 +44,15 @@ $modelFiles = @(
     "icon_detect_v3.json",
     "LICENSE-icon_detect_v3.txt",
     "README.md",
-    "ocr\ch_PP-OCRv4_det_infer.onnx",
-    "ocr\ch_PP-OCRv4_rec_infer.onnx",
-    "ocr\ch_PP-OCRv4_det_server_infer.onnx",
-    "ocr\ch_PP-OCRv4_rec_server_infer.onnx",
+    "ocr\PP-OCRv6_det_small.onnx",
+    "ocr\PP-OCRv6_rec_small.onnx",
+    "ocr\ch_PP-OCRv5_det_mobile.onnx",
+    "ocr\ch_PP-OCRv5_rec_mobile.onnx",
+    "ocr\ch_PP-OCRv5_det_server.onnx",
+    "ocr\ch_PP-OCRv5_rec_server.onnx",
     "ocr\ch_ppocr_mobile_v2.0_cls_infer.onnx",
-    "ocr\ppocr_keys_v1.txt",
+    "ocr\ppocrv5_dict.txt",
+    "ocr\ppocrv6_dict.txt",
     "ocr\LICENSE-PaddleOCR.txt",
     "ocr\LICENSE-RapidOCR.txt",
     "ocr\README.md"
@@ -403,7 +406,7 @@ if (-not $SkipModels) {
     $modelArchive = [System.IO.Compression.ZipFile]::OpenRead($modelZipPath)
     try {
         $modelEntryCount = $modelArchive.Entries.Count
-        foreach ($requiredModel in @("icon_detect_v3.onnx", "ocr/ch_PP-OCRv4_det_infer.onnx", "ocr/ch_PP-OCRv4_rec_infer.onnx", "ocr/ch_PP-OCRv4_det_server_infer.onnx", "ocr/ch_PP-OCRv4_rec_server_infer.onnx", "ocr/ch_ppocr_mobile_v2.0_cls_infer.onnx")) {
+        foreach ($requiredModel in @("icon_detect_v3.onnx", "ocr/PP-OCRv6_det_small.onnx", "ocr/PP-OCRv6_rec_small.onnx", "ocr/ch_PP-OCRv5_det_mobile.onnx", "ocr/ch_PP-OCRv5_rec_mobile.onnx", "ocr/ch_PP-OCRv5_det_server.onnx", "ocr/ch_PP-OCRv5_rec_server.onnx", "ocr/ch_ppocr_mobile_v2.0_cls_infer.onnx")) {
             $requiredPattern = '(^|[\\/])Models[\\/]' + (($requiredModel -replace '/', '[\\/]') -replace '\.', '\.') + '$'
             $requiredEntry = $modelArchive.Entries | Where-Object { $_.FullName -match $requiredPattern }
             if (-not $requiredEntry) {

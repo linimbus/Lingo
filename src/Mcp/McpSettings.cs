@@ -28,7 +28,7 @@ public sealed class McpSettings
 
     public bool ElementCacheEnabled { get; set; } = true;
 
-    /// <summary>PP-OCR precision model tier: mobile (fast/default) or server (high precision).</summary>
+    /// <summary>PP-OCR model tier: small (PP-OCRv6 small, default), mobile (PP-OCRv5 mobile) or server (PP-OCRv5 server).</summary>
     public string OcrModelTier { get; set; } = OcrService.DefaultModelTier;
 
     /// <summary>Optional custom PP-OCR model directory; empty searches Models\ocr.</summary>

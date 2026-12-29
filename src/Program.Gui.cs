@@ -1974,9 +1974,14 @@ public static partial class Program
         if (!string.IsNullOrWhiteSpace(ocrTier))
         {
             string normalizedTier = ocrTier.Trim().ToLowerInvariant();
-            if (normalizedTier is not ("mobile" or "server" or "auto" or "high" or "accurate"))
+            if (normalizedTier is not (
+                    "small" or "mobile" or "server" or "auto" or "default" or "fast" or "high" or "accurate"
+                    or "v5" or "v6" or "pp-ocrv5" or "pp-ocrv6" or "ppocrv5" or "ppocrv6"
+                    or "v5-mobile" or "v5-server" or "v6-small"
+                    or "pp-ocrv5-mobile" or "pp-ocrv5-server" or "pp-ocrv6-small"))
             {
-                throw new CliUsageException($"{step.Context}: ocrModelTier 只能是 mobile 或 server。");
+                throw new CliUsageException(
+                    $"{step.Context}: ocrModelTier 只能是 small（PP-OCRv6 small）、mobile（PP-OCRv5 mobile）或 server（PP-OCRv5 server）。");
             }
 
             settings.OcrModelTier = OcrService.NormalizeModelTier(normalizedTier);
@@ -3271,8 +3276,10 @@ public static partial class Program
             ["elementCacheDirectory"] = cacheDirectory,
             ["elementCacheDefaultDirectory"] = ElementDetectionService.DefaultElementCacheDirectory,
             ["elementCacheMaxFiles"] = settings.ElementCacheMaxFiles,
-            ["ocrEngine"] = OcrService.EngineName,
+            ["ocrEngine"] = ocrModels?.Version ?? OcrService.GetModelVersionForTier(settings.OcrModelTier),
+            ["ocrModelVersion"] = ocrModels?.Version ?? OcrService.GetModelVersionForTier(settings.OcrModelTier),
             ["ocrModelTier"] = ocrModels?.Tier ?? OcrService.NormalizeModelTier(settings.OcrModelTier),
+            ["ocrModelTiers"] = new JsonArray("small", "mobile", "server"),
             ["ocrModelAvailable"] = ocrModels is not null,
             ["ocrModelDirectory"] = ocrModels?.Directory,
             ["ocrModelError"] = ocrModelError,

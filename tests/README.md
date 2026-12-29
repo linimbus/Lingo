@@ -34,7 +34,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tests\run-tests.ps1 -SkipScr
 - If the CLI executable is not found, the script runs `dotnet build src\Lingo.csproj -c Debug` automatically.
 - The MCP test script similarly accepts `-Exe <path>` / `-KeepTemp` and builds `src\Mcp\Lingo.Mcp.csproj` if `lingo-mcp.exe` is missing.
 - If `models\icon_detect_v3.onnx` and `LINGO_ICON_MODEL` are both unavailable, element-related positive tests are reported as `SKIP` instead of failing.
-- OCR tests require the PP-OCRv4 model pack under `models\ocr` (or `LINGO_OCR_MODEL_DIR` pointing to it); CLI tests set `LINGO_OCR_MODEL_DIR` automatically when `models\ocr` exists.
+- OCR tests require the PP-OCRv5/PP-OCRv6 model pack (`small` / `mobile` / `server`) under `models\ocr` (or `LINGO_OCR_MODEL_DIR` pointing to it); CLI tests set `LINGO_OCR_MODEL_DIR` automatically when `models\ocr` exists.
 - Screenshot tests require an interactive Windows desktop session.
 
 ## Coverage

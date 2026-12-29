@@ -5,7 +5,7 @@
 核心能力：
 
 1. **统一 JSON 入口**：`lingo-cli actions.json` 或 `Get-Content actions.json -Raw | lingo-cli`，所有配置与参数都在 JSON 中。
-2. **OCR 文字识别**：基于 PP-OCRv4 多精度 ONNX 模型（默认 mobile 快速档，可选 server 高精度档），通过 `Microsoft.ML.OnnxRuntime` 执行，返回全文、行/词文本、边界框和中心坐标。
+2. **OCR 文字识别**：基于 PP-OCRv5 / PP-OCRv6 多档位 ONNX 模型（默认 `small` = PP-OCRv6 small，可选 `mobile` = PP-OCRv5 mobile 快速档、`server` = PP-OCRv5 server 高精度档），通过 `Microsoft.ML.OnnxRuntime` 执行，返回全文、行/词文本、边界框和中心坐标。
 3. **UI 元素识别**：基于 ONNX Runtime 与 OmniParser `icon_detect_v3`，检测图标、按钮等可交互元素，并融合 OCR 文字生成可读标签。OCR 与元素识别共用同一推理运行时、DirectML（GPU 优先、自动回退 CPU）后端与模型空闲回收缓存。
 4. **截图与视觉定位**：支持主屏、全部显示器虚拟桌面、区域、窗口（含 PrintWindow）截图、PNG 保存、屏幕/图片 OCR 与元素定位。
 5. **GUI 动作链控制**：窗口、鼠标、键盘、剪贴板、等待条件与视觉识别可在同一条链中连续执行，支持随机延迟和逐步结果。
@@ -209,9 +209,9 @@ Lingo/
 
 - Windows 10/11 x64
 - .NET 10 Desktop Runtime 与 ASP.NET Core Runtime（框架依赖发布）
-- OCR 使用 PP-OCRv4 ONNX 模型，不需要 Windows 语言包或网络；OCR 与元素识别模型统一由 `lingo-models-<版本>.zip` 提供（CLI/MCP/Agent zip 均不包含模型）
+- OCR 使用 PP-OCRv5 / PP-OCRv6 ONNX 模型，不需要 Windows 语言包或网络；OCR 与元素识别模型统一由 `lingo-models-<版本>.zip` 提供（CLI/MCP/Agent zip 均不包含模型）
 - 默认使用 DirectML（GPU）加速推理；DirectML 不可用或初始化失败时自动回退 CPU
-- OCR 模型支持 `mobile`（快速，默认）与 `server`（高精度）两档精度，均支持中文与英文界面文字
+- OCR 模型支持 `small`（PP-OCRv6 small，默认）、`mobile`（PP-OCRv5 mobile，快速）与 `server`（PP-OCRv5 server，高精度）三种档位，均支持中文与英文界面文字
 
 ## 模型文件
 
@@ -224,12 +224,15 @@ Models/
 ├─ LICENSE-icon_detect_v3.txt
 ├─ README.md
 └─ ocr/
-   ├─ ch_PP-OCRv4_det_infer.onnx              # mobile 文本检测（默认）
-   ├─ ch_PP-OCRv4_rec_infer.onnx              # mobile 文本识别（默认）
-   ├─ ch_PP-OCRv4_det_server_infer.onnx       # server 高精度文本检测
-   ├─ ch_PP-OCRv4_rec_server_infer.onnx       # server 高精度文本识别
-   ├─ ch_ppocr_mobile_v2.0_cls_infer.onnx     # 方向分类（共用）
-   ├─ ppocr_keys_v1.txt                       # 字符表回退文件
+   ├─ PP-OCRv6_det_small.onnx                 # small（默认）文本检测
+   ├─ PP-OCRv6_rec_small.onnx                 # small（默认）文本识别
+   ├─ ch_PP-OCRv5_det_mobile.onnx             # mobile 文本检测
+   ├─ ch_PP-OCRv5_rec_mobile.onnx             # mobile 文本识别
+   ├─ ch_PP-OCRv5_det_server.onnx             # server 高精度文本检测
+   ├─ ch_PP-OCRv5_rec_server.onnx             # server 高精度文本识别
+   ├─ ch_ppocr_mobile_v2.0_cls_infer.onnx     # 方向分类（三档共用）
+   ├─ ppocrv5_dict.txt                        # v5 字符表回退文件
+   ├─ ppocrv6_dict.txt                        # v6 字符表回退文件
    ├─ LICENSE-PaddleOCR.txt
    ├─ LICENSE-RapidOCR.txt
    └─ README.md
@@ -244,22 +247,22 @@ Models/
 
 ## 部署步骤
 
-以下以发布包 `1.4.0`、部署目录 `D:\LingoCLI` 为例：
+以下以发布包 `1.5.0`、部署目录 `D:\LingoCLI` 为例：
 
 1. 从 GitHub Release 下载 `lingo-cli-<版本>.zip` 和 `lingo-models-<版本>.zip`。
 2. 解压 CLI zip。CLI zip 内包含一个顶层目录 `lingo-cli-<版本>\`，确保最终的 `lingo-cli.exe`、`SKILL.md` 等文件位于部署目录中：
 
 ```powershell
 New-Item -ItemType Directory -Force D:\LingoCLI | Out-Null
-Expand-Archive .\lingo-cli-1.4.0.zip -DestinationPath D:\LingoCLI -Force
-Move-Item D:\LingoCLI\lingo-cli-1.4.0\* D:\LingoCLI -Force
-Remove-Item D:\LingoCLI\lingo-cli-1.4.0 -Recurse -Force
+Expand-Archive .\lingo-cli-1.5.0.zip -DestinationPath D:\LingoCLI -Force
+Move-Item D:\LingoCLI\lingo-cli-1.5.0\* D:\LingoCLI -Force
+Remove-Item D:\LingoCLI\lingo-cli-1.5.0 -Recurse -Force
 ```
 
 3. 将模型包解压到 `SKILL.md`（以及 `lingo-cli.exe`）所在的目录。模型包内自带 `Models\` 顶层目录，解压后应得到 `Models\icon_detect_v3.onnx` 与 `Models\ocr\` 下的 OCR 模型：
 
 ```powershell
-Expand-Archive .\lingo-models-1.4.0.zip -DestinationPath D:\LingoCLI -Force
+Expand-Archive .\lingo-models-1.5.0.zip -DestinationPath D:\LingoCLI -Force
 ```
 
 4. 验证部署环境与模型状态：
@@ -291,7 +294,7 @@ CLI 会读取数据目录中的 `settings.json`（默认 `%APPDATA%\LingoControl
 | 字段 | 默认值 | 说明 |
 | --- | --- | --- |
 | `elementModelPath` | `""` | 元素识别模型路径；空则自动搜索 `Models` 目录 |
-| `ocrModelTier` | `"mobile"` | PP-OCR 精度档位：`mobile`（快速，默认）/ `server`（高精度） |
+| `ocrModelTier` | `"small"` | PP-OCR 模型档位：`small`（PP-OCRv6 small，默认）/ `mobile`（PP-OCRv5 mobile，快速）/ `server`（PP-OCRv5 server，高精度） |
 | `ocrModelDirectory` | `""` | PP-OCR 模型目录；空则搜索 `Models\ocr`，需包含所选档位 det/rec 与共用 cls 模型 |
 | `inferenceCacheIdleMinutes` | `60` | 推理模型会话空闲回收时间（分钟）：最后一次推理调用后计时，`0` 表示不清理缓存 |
 | `useDirectML` | `true` | 是否优先使用 DirectML（GPU 优先，失败自动回退 CPU） |
@@ -305,7 +308,7 @@ CLI 会读取数据目录中的 `settings.json`（默认 `%APPDATA%\LingoControl
 | `elementCacheMaxFiles` | `1000` | 元素缓存最大记录数（1–1000000） |
 | `ocrCacheEnabled` | `true` | OCR 磁盘缓存开关 |
 | `ocrCacheMaxFiles` | `1000` | OCR 缓存最大记录数（1–1000000） |
-| `ocrDefaultLanguage` | `""` | 默认 OCR 语言；空或 `auto` 自动识别（PP-OCRv4 ch 支持中文与英文） |
+| `ocrDefaultLanguage` | `""` | 默认 OCR 语言；空或 `auto` 自动识别（PP-OCRv5/v6 支持中文与英文） |
 
 缓存说明：
 
@@ -351,11 +354,11 @@ CLI zip 含 `lingo-cli.exe`、.NET 运行库、ONNX Runtime 原生库与 `SKILL.
 ## 常见问题
 
 - **模型缺失**：CLI/MCP/Agent zip 均不包含模型。将 `lingo-models-<版本>.zip` 解压到程序目录（会得到 `Models\icon_detect_v3.onnx` 与 `Models\ocr\`），或在 JSON `vision` 中使用 `model` / `ocrModelDirectory`、环境变量 `LINGO_ICON_MODEL` / `LINGO_OCR_MODEL_DIR`、`settings.json` 的 `elementModelPath` / `ocrModelDirectory` 指定。`info` 动作会返回 `modelAvailable`、`ocrModelAvailable`、`ocrModelDirectory` 与 `ocrModelError` 便于诊断。
-- **OCR 语言/精度**：PP-OCRv4 ch 模型支持中文与英文标签（`zh-Hans-CN`、`zh-CN`、`en-US`、`en-GB`），通过 `info` 查看 `ocrLanguages[]`；默认 `ocrModelTier: "mobile"` 快速，需要更高精度可在 `vision` 或 MCP 设置界面切换为 `server`。
+- **OCR 语言/档位**：PP-OCRv5/v6 模型支持中文与英文标签（`zh-Hans-CN`、`zh-CN`、`en-US`、`en-GB`），通过 `info` 查看 `ocrLanguages[]`、`ocrModelTier` 与 `ocrModelVersion`。默认 `ocrModelTier: "small"`（PP-OCRv6 small），可在 JSON `vision.ocrModelTier`、`settings.json` 或 MCP 设置界面切换 `small` / `mobile` / `server`。
 - **元素识别较慢/内存高**：降低 `inputSize`（如 640）或使用 `region`；高分辨率桌面推荐 960 与 DirectML。重复识别会命中缓存（`cacheHit: true`）；可用 `cacheDir` 指定缓存目录或 `noCache: true` 临时关闭。
 - **截屏失败/黑屏或无法点击输入**：请在已解锁的交互式桌面会话中运行；锁屏/安全桌面（`LockApp` / `LogonUI`）下 Windows 会阻止模拟鼠标键盘，`info` 动作会返回 `secureDesktop: true` 与 `foregroundWindow` 便于诊断，`focus`/`click`/`type` 等动作会返回明确错误。多显示器可通过 `info` 查看 `screens[]` 后在动作中使用 `screen`。使用 `launch` 打开界面时建议同时指定 `waitProcess`/`waitTitle`，动作会自动聚焦等待到的窗口（可用 `focus: false` 关闭）。
 - **图片格式**：支持 PNG/JPEG/BMP/GIF/TIFF；最大 200,000,000 像素；输出 UTF-8 JSON。
-- **模型许可**：`icon_detect_v3` 来自 Microsoft OmniParser v2，MIT License；PP-OCRv4 模型来自 PaddleOCR / RapidOCR Model Zoo，Apache License 2.0；许可文本随模型包提供。
+- **模型许可**：`icon_detect_v3` 来自 Microsoft OmniParser v2，MIT License；PP-OCRv5 / PP-OCRv6 模型来自 PaddleOCR / RapidOCR Model Zoo，Apache License 2.0；许可文本随模型包提供。
 
 ## MCP 服务（lingo-mcp）
 
@@ -363,7 +366,7 @@ CLI zip 含 `lingo-cli.exe`、.NET 运行库、ONNX Runtime 原生库与 `SKILL.
 
 MCP 版本提供：
 
-- WPF + WPF UI（Fluent）设置界面，支持 PerMonitorV2 DPI 自适应：绑定 IP、端口、Basic 认证用户名/Token、数据目录、OCR 精度档位/模型目录、元素模型文件、推理后端（默认 DirectML GPU 优先并自动回退 CPU）、推理缓存空闲回收时间、OCR/元素识别缓存开关、开机自启、自动更新；关闭窗口后最小化到托盘继续运行
+- WPF + WPF UI（Fluent）设置界面，支持 PerMonitorV2 DPI 自适应：绑定 IP、端口、Basic 认证用户名/Token、数据目录、OCR 档位（`small` / `mobile` / `server`）/模型目录、元素模型文件、推理后端（默认 DirectML GPU 优先并自动回退 CPU）、推理缓存空闲回收时间、OCR/元素识别缓存开关、开机自启、自动更新；关闭窗口后最小化到托盘继续运行
 - 绑定地址可选 `127.0.0.1`（本地 IPv4）、`::1`（本地 IPv6）、`0.0.0.0` / `::`（所有网卡），以及自动枚举的系统当前 IPv4/IPv6 地址
 - Basic 认证：默认开启，用户名默认 `lingo`，Token 可一键随机生成/复制；同时兼容 `Authorization: Bearer <token>`
 - 托盘常驻运行，关闭设置窗口后服务继续在后台运行
@@ -404,7 +407,7 @@ lingo-mcp.exe --headless --config C:\path\to\mcp.json --data-dir D:\LingoData
 | `dataDirectory` | `""` | 数据目录；空表示 `%APPDATA%\LingoControl` |
 | `ocrCacheEnabled` | `true` | 是否开启 OCR 磁盘缓存 |
 | `elementCacheEnabled` | `true` | 是否开启元素识别磁盘缓存 |
-| `ocrModelTier` | `"mobile"` | PP-OCR 精度档位：`mobile`（默认）/ `server` |
+| `ocrModelTier` | `"small"` | PP-OCR 模型档位：`small`（PP-OCRv6 small，默认）/ `mobile`（PP-OCRv5 mobile）/ `server`（PP-OCRv5 server） |
 | `ocrModelDirectory` | `""` | OCR 模型目录；空则自动搜索 `Models\ocr` |
 | `elementModelPath` | `""` | 元素识别 ONNX 模型路径；空则自动搜索 `Models\icon_detect_v3.onnx` |
 | `inferenceBackend` | `"auto"` | 共用推理后端：`auto`（DirectML GPU 优先，自动回退 CPU）/ `directml` / `cpu` |
@@ -487,7 +490,7 @@ GET  http://127.0.0.1:8765/health
   "result": {
     "protocolVersion": "2025-03-26",
     "capabilities": { "tools": { "listChanged": false } },
-    "serverInfo": { "name": "lingo-mcp", "version": "1.4.0" },
+    "serverInfo": { "name": "lingo-mcp", "version": "1.5.0" },
     "instructions": "lingo-mcp runs Windows local visual GUI automation action chains. Call lingo_run_chain with the same JSON object accepted by lingo-cli (steps is required). ..."
   }
 }

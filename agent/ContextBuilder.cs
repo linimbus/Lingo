@@ -51,7 +51,7 @@ public static class ContextBuilder
 - file: { "action":"file", "operation":"write|mkdir|rename|delete", "path":"D:\\...", "to":"可选目标路径", "mode":"create|overwrite|append", "content":"文本", "parents":false, "overwrite":false, "recursive":false, "encoding":"utf-8" }；系统目录和磁盘根目录禁止操作。
 - wait: { "action":"wait", "ms":500 }
 
-全局可选 vision: {"language":"zh-CN","backend":"auto|cpu|directml","cache":true,"ocrModelTier":"mobile|server"}；window 选择器字段：process/title/class/hwnd。
+全局可选 vision: {"language":"zh-CN","backend":"auto|cpu|directml","cache":true,"ocrModelTier":"small|mobile|server"}；window 选择器字段：process/title/class/hwnd。
 请严格只输出合法 JSON。
 """;
 

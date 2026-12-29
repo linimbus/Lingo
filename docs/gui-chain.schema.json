@@ -68,10 +68,10 @@
     "vision": {
       "type": "object",
       "properties": {
-        "language": { "type": "string", "description": "OCR language tag, e.g. zh-CN or en-US (PP-OCRv4 ch supports Chinese and English)." },
+        "language": { "type": "string", "description": "OCR language tag, e.g. zh-CN or en-US (PP-OCRv5/v6 supports Chinese and English)." },
         "model": { "type": "string", "description": "ONNX element model path." },
         "elementModel": { "type": "string", "description": "Alias of model: ONNX element model path." },
-        "ocrModelTier": { "type": "string", "enum": ["mobile", "server"], "default": "mobile", "description": "PP-OCR precision tier: mobile (fast) or server (high precision)." },
+        "ocrModelTier": { "type": "string", "enum": ["small", "mobile", "server"], "default": "small", "description": "PP-OCR model tier: small (PP-OCRv6 small, default), mobile (PP-OCRv5 mobile, fast) or server (PP-OCRv5 server, high precision)." },
         "ocrModelDirectory": { "type": "string", "description": "Directory containing PP-OCR det/rec/cls ONNX models; empty searches Models\\ocr." },
         "backend": { "type": "string", "enum": ["auto", "cpu", "directml"], "description": "Shared ONNX Runtime backend for OCR and element detection; GPU DirectML preferred with automatic CPU fallback." },
         "inferenceCacheIdleMinutes": { "type": "integer", "minimum": 0, "maximum": 10080, "default": 60, "description": "Release cached inference sessions after this many idle minutes; 0 = never release." },

@@ -178,10 +178,11 @@
                                 <TextBlock Text="OCR 精度" Style="{StaticResource FieldLabelStyle}" Margin="0,0,6,0" />
                                 <ComboBox x:Name="OcrTierCombo"
                                           Style="{StaticResource ComboStyle}"
-                                          Width="250"
+                                          Width="290"
                                           Margin="0,0,16,0">
-                                    <ComboBoxItem Content="PP-OCRv4 mobile（快速，默认）" Tag="mobile" />
-                                    <ComboBoxItem Content="PP-OCRv4 server（高精度）" Tag="server" />
+                                    <ComboBoxItem Content="small（PP-OCRv6 small，默认）" Tag="small" />
+                                    <ComboBoxItem Content="mobile（PP-OCRv5 mobile，快速）" Tag="mobile" />
+                                    <ComboBoxItem Content="server（PP-OCRv5 server，高精度）" Tag="server" />
                                 </ComboBox>
                                 <TextBlock Text="推理后端" Style="{StaticResource FieldLabelStyle}" Margin="0,0,6,0" />
                                 <ComboBox x:Name="InferenceBackendCombo"

@@ -32,7 +32,7 @@ public static partial class Program
               blockDangerousKeys    禁止 Win 键、Alt+F4 等危险组合键
               language / languageTag 默认 OCR 语言
               model                 默认元素检测模型路径
-              ocrModelTier          默认 OCR 精度档位：mobile（默认）/ server
+              ocrModelTier          默认 OCR 档位：small（默认，PP-OCRv6 small）/ mobile（PP-OCRv5 mobile）/ server（PP-OCRv5 server）
               ocrModelDirectory     默认 OCR 模型目录（空则搜索 Models\ocr）
               inferenceCacheIdleMinutes 推理模型空闲回收分钟数（默认 60，0=不清理）
               cacheDir              元素与 OCR 缓存共用根目录
@@ -87,7 +87,7 @@ public static partial class Program
               inferenceCacheIdleMinutes 分钟回收（默认 60，0 表示不清理）。
 
             模型说明:
-              OCR 使用 PP-OCRv4 多精度 ONNX 模型（Models\ocr\*，mobile/server），
+              OCR 使用 PP-OCRv5/PP-OCRv6 多档位 ONNX 模型（Models\ocr\*，small/mobile/server），
               元素识别使用 icon_detect_v3.onnx，两者统一随模型包提供且共用推理后端。
               元素模型可使用 JSON 的 model、settings.json 的 elementModelPath、环境变量
               LINGO_ICON_MODEL 指定；OCR 模型可使用 ocrModelTier / ocrModelDirectory、

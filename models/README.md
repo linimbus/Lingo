@@ -1,6 +1,6 @@
-# ONNX 模型目录（元素识别 + PP-OCRv4）
+# ONNX 模型目录（元素识别 + PP-OCRv5/PP-OCRv6）
 
-本目录用于打包 `lingo-models-<版本>.zip`，其中包含元素识别模型 `icon_detect_v3.onnx`，以及 `ocr/` 子目录下的 PP-OCRv4 多精度 OCR 模型（`mobile` 默认快速档与 `server` 高精度档）。PP-OCR 模型清单、来源与 SHA256 见 [`ocr/README.md`](ocr/README.md)。
+本目录用于打包 `lingo-models-<版本>.zip`，其中包含元素识别模型 `icon_detect_v3.onnx`，以及 `ocr/` 子目录下的多档位 OCR 模型：`small`（默认，PP-OCRv6 small）、`mobile`（PP-OCRv5 mobile）与 `server`（PP-OCRv5 server）。PP-OCR 模型清单、来源与 SHA256 见 [`ocr/README.md`](ocr/README.md)。
 
 ## 图标检测模型
 
