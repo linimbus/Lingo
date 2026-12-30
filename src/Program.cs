@@ -386,7 +386,7 @@ public static partial class Program
             if ((long)r.X + r.Width > fullWidth || (long)r.Y + r.Height > fullHeight)
             {
                 throw new CliUsageException(
-                    $"区域 ({r.X},{r.Y},{r.Width},{r.Height}) 超出截图范围（{fullWidth}×{fullHeight}）。");
+                    $"区域 ({r.X},{r.Y},{r.Width},{r.Height}) 超出画面范围（{fullWidth}×{fullHeight}）。");
             }
 
             offsetX = r.X;
@@ -413,34 +413,6 @@ public static partial class Program
         }
 
         return new LoadedImage(width, height, fullWidth, fullHeight, offsetX, offsetY, bgra, captured.Screenshot);
-    }
-
-    private static void SaveImagePng(LoadedImage image, string path)
-    {
-        string fullPath = Path.GetFullPath(path.Trim().Trim('"'));
-        string? directory = Path.GetDirectoryName(fullPath);
-        if (!string.IsNullOrEmpty(directory))
-        {
-            Directory.CreateDirectory(directory);
-        }
-
-        using var bitmap = new Bitmap(image.Width, image.Height, PixelFormat.Format32bppRgb);
-        BitmapData data = bitmap.LockBits(
-            new Rectangle(0, 0, image.Width, image.Height), ImageLockMode.WriteOnly, PixelFormat.Format32bppRgb);
-        try
-        {
-            int rowBytes = image.Width * 4;
-            for (int y = 0; y < image.Height; y++)
-            {
-                Marshal.Copy(image.Bgra, y * rowBytes, IntPtr.Add(data.Scan0, y * data.Stride), rowBytes);
-            }
-        }
-        finally
-        {
-            bitmap.UnlockBits(data);
-        }
-
-        bitmap.Save(fullPath, ImageFormat.Png);
     }
 
     private static FrameSnapshot BuildFrame(LoadedImage image)

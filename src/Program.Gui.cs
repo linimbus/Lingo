@@ -917,8 +917,6 @@ public static partial class Program
                 return await GuiStepWaitAsync(step, dryRun, token).ConfigureAwait(false);
             case "wait-for":
                 return await GuiStepWaitForAsync(step, dryRun, token, context).ConfigureAwait(false);
-            case "screenshot":
-                return GuiStepScreenshot(step, dryRun, token);
             case "ocr":
                 return await GuiStepOcrAsync(step, dryRun, token, context).ConfigureAwait(false);
             case "find-text":
@@ -1921,30 +1919,10 @@ public static partial class Program
         string ScreenSelection,
         string WindowCapture,
         ImageRegion? Region,
-        string? SavePath,
         bool Fullscreen,
         string? ImagePath);
 
     private sealed record VisualFrame(LoadedImage Image, FrameSnapshot Frame, WindowMatchInfo? Window);
-
-    private static string? GetStepSavePath(StepArgs step)
-    {
-        string? raw = step.GetString("savePath", "saveImage", "save-image");
-        if (string.IsNullOrWhiteSpace(raw))
-        {
-            return null;
-        }
-
-        try
-        {
-            return Path.GetFullPath(raw.Trim().Trim('"'));
-        }
-        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException or
-                                       System.Security.SecurityException)
-        {
-            throw new CliUsageException($"{step.Context}: savePath 无效：{ex.Message}");
-        }
-    }
 
     private static AppSettings PrepareVisualSettings(StepArgs step, GuiChainContext context)
     {
@@ -2103,9 +2081,8 @@ public static partial class Program
         }
 
         string screenSelection = hasWindow || imagePath is not null ? "primary" : ResolveScreenSelection(step);
-        string? savePath = GetStepSavePath(step);
         return new VisualOptions(
-            hasWindow, process, title, cls, hwnd, screenSelection, windowCapture, region, savePath, fullscreen, imagePath);
+            hasWindow, process, title, cls, hwnd, screenSelection, windowCapture, region, fullscreen, imagePath);
     }
 
     private static JsonObject VisualPlanToNode(VisualOptions options)
@@ -2130,7 +2107,6 @@ public static partial class Program
             ["windowCapture"] = options.HasWindow ? options.WindowCapture : null,
             ["fullscreen"] = options.Fullscreen,
             ["region"] = regionNode,
-            ["savePath"] = options.SavePath,
         };
     }
 
@@ -2155,35 +2131,10 @@ public static partial class Program
         return new VisualFrame(image, BuildFrame(image), window);
     }
 
-    private static string? SaveVisualIfRequested(VisualFrame frame, VisualOptions options)
-    {
-        if (options.SavePath is null)
-        {
-            return null;
-        }
-
-        try
-        {
-            SaveImagePng(frame.Image, options.SavePath);
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or
-                                       NotSupportedException or System.Security.SecurityException or LingoException)
-        {
-            throw new LingoException($"保存截图失败：{ex.Message}");
-        }
-
-        return options.SavePath;
-    }
-
     private static JsonObject SerializeToJsonObject<T>(T value)
     {
         return JsonSerializer.SerializeToNode(value, JsonDefaults.Options) as JsonObject
             ?? throw new LingoException("结果序列化失败。");
-    }
-
-    private static JsonNode? ScreenshotToNode(ScreenshotInfo? screenshot)
-    {
-        return screenshot is null ? null : JsonSerializer.SerializeToNode(screenshot, JsonDefaults.Options);
     }
 
     private static JsonObject RegionToNode(OcrRegionInfo region)
@@ -2267,47 +2218,6 @@ public static partial class Program
         return true;
     }
 
-    private static JsonObject GuiStepScreenshot(StepArgs step, bool dryRun, CancellationToken token)
-    {
-        VisualOptions options = ParseVisualOptions(step);
-        if (options.ImagePath is not null)
-        {
-            throw new CliUsageException($"{step.Context}: screenshot 不支持 image；请使用 ocr/elements/find-text/find-element/analyze。");
-        }
-
-        if (dryRun)
-        {
-            JsonObject plan = VisualPlanToNode(options);
-            plan["saved"] = false;
-            plan["savedImagePath"] = options.SavePath;
-            return plan;
-        }
-
-        VisualFrame frame = CaptureVisualFrame(options, step, token);
-        string? savedPath = SaveVisualIfRequested(frame, options);
-        var result = new JsonObject
-        {
-            ["evaluated"] = true,
-            ["saved"] = savedPath is not null,
-            ["savedImagePath"] = savedPath,
-            ["width"] = frame.Image.Width,
-            ["height"] = frame.Image.Height,
-            ["fullWidth"] = frame.Image.FullWidth,
-            ["fullHeight"] = frame.Image.FullHeight,
-            ["x"] = frame.Image.OffsetX,
-            ["y"] = frame.Image.OffsetY,
-            ["screen"] = options.HasWindow ? null : options.ScreenSelection,
-            ["windowCapture"] = options.HasWindow ? options.WindowCapture : null,
-            ["screenshot"] = ScreenshotToNode(frame.Image.Screenshot),
-        };
-        if (frame.Window is not null)
-        {
-            result["window"] = WindowToNode(frame.Window);
-        }
-
-        return result;
-    }
-
     private static async Task<JsonObject> GuiStepOcrAsync(
         StepArgs step, bool dryRun, CancellationToken token, GuiChainContext context)
     {
@@ -2322,7 +2232,6 @@ public static partial class Program
         }
 
         VisualFrame frame = CaptureVisualFrame(options, step, token);
-        string? savedPath = SaveVisualIfRequested(frame, options);
         OcrResultData ocr = await OcrService.RecognizeAsync("gui", frame.Frame, language, settings, token)
             .ConfigureAwait(false);
         JsonObject result = SerializeToJsonObject(ocr);
@@ -2330,11 +2239,6 @@ public static partial class Program
         if (frame.Window is not null)
         {
             result["window"] = WindowToNode(frame.Window);
-        }
-
-        if (savedPath is not null)
-        {
-            result["savedImagePath"] = savedPath;
         }
 
         return result;
@@ -2370,7 +2274,6 @@ public static partial class Program
         }
 
         VisualFrame frame = CaptureVisualFrame(options, step, token);
-        string? savedPath = SaveVisualIfRequested(frame, options);
         OcrResultData ocr = await OcrService.RecognizeAsync("gui", frame.Frame, language, settings, token)
             .ConfigureAwait(false);
         (List<OcrTextMatch> matches, bool truncated) = OcrTextSearch.Find(
@@ -2394,16 +2297,10 @@ public static partial class Program
             ["cacheHit"] = ocr.CacheHit,
             ["originX"] = originX,
             ["originY"] = originY,
-            ["screenshot"] = ScreenshotToNode(frame.Image.Screenshot),
         };
         if (frame.Window is not null)
         {
             result["window"] = WindowToNode(frame.Window);
-        }
-
-        if (savedPath is not null)
-        {
-            result["savedImagePath"] = savedPath;
         }
 
         return result;
@@ -2451,7 +2348,6 @@ public static partial class Program
         }
 
         VisualFrame frame = CaptureVisualFrame(options, step, token);
-        string? savedPath = SaveVisualIfRequested(frame, options);
         ElementDetectionService service = context.GetElementService();
         ElementDetectionData elements;
         OcrResultData? ocr = null;
@@ -2492,11 +2388,6 @@ public static partial class Program
                 result["window"] = WindowToNode(frame.Window);
             }
 
-            if (savedPath is not null)
-            {
-                result["savedImagePath"] = savedPath;
-            }
-
             return result;
         }
 
@@ -2518,7 +2409,6 @@ public static partial class Program
             ["cacheHit"] = elements.CacheHit,
             ["originX"] = originX,
             ["originY"] = originY,
-            ["screenshot"] = ScreenshotToNode(frame.Image.Screenshot),
         };
         if (ocr is not null)
         {
@@ -2528,11 +2418,6 @@ public static partial class Program
         if (frame.Window is not null)
         {
             found["window"] = WindowToNode(frame.Window);
-        }
-
-        if (savedPath is not null)
-        {
-            found["savedImagePath"] = savedPath;
         }
 
         return found;
@@ -2578,7 +2463,6 @@ public static partial class Program
         }
 
         VisualFrame frame = CaptureVisualFrame(options, step, token);
-        string? savedPath = SaveVisualIfRequested(frame, options);
         JsonObject result;
         if (ocrFlag && elementsFlag)
         {
@@ -2619,11 +2503,6 @@ public static partial class Program
         if (frame.Window is not null)
         {
             result["window"] = WindowToNode(frame.Window);
-        }
-
-        if (savedPath is not null)
-        {
-            result["savedImagePath"] = savedPath;
         }
 
         return result;

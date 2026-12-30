@@ -16,11 +16,11 @@ public static partial class Program
               所有操作统一通过一个 JSON 动作链完成。
               JSON 顶层必须是对象，必须包含非空 steps 数组（最多 1000 步）。
               所有参数（dryRun、output、compact、stopOnError、延迟、超时、模型、语言、
-              缓存、OCR/元素检测与截图目标等）均通过 JSON 字段传递。
+              缓存、OCR/元素检测与画面区域等）均通过 JSON 字段传递。
 
             顶层配置:
               dataDir               数据目录（settings.json、Models、默认缓存）
-              dryRun                true 时只校验并返回各步骤计划，不执行截图/OCR/元素检测/输入
+              dryRun                true 时只校验并返回各步骤计划，不执行画面采集/OCR/元素检测/输入
               output                将最终 JSON 结果写入文件（UTF-8）；省略则输出到标准输出
               compact               true 输出紧凑 JSON
               stopOnError           默认 true；false 时某步失败后继续后续步骤
@@ -52,7 +52,7 @@ public static partial class Program
               window-move / window-resize / cursor / move / hover / click / dblclick /
               rightclick / mousedown / mouseup / drag / scroll / type / key / keydown /
               keyup / clipboard / paste / wait / wait-for /
-              screenshot / ocr / find-text / elements / find-element / analyze / info
+              ocr / find-text / elements / find-element / analyze / info
 
             常用字段:
               窗口: process/title/class/hwnd/timeout/poll/all
@@ -60,8 +60,8 @@ public static partial class Program
               滚动: delta/horizontal/x/y；输入: text/textFile/base64/intervalMs
               剪贴板: operation/clear/setText/setFile/setFiles；粘贴: text/textFile/base64/files
               等待条件: text/elementLabel/gone/timeout/poll/screen/region/language/model/backend/inputSize
-              截图: screen/region/fullscreen/window 选择器/windowCapture(screen|print)/savePath
-              OCR: language/region/window 选择器/savePath/noCache
+              画面捕获: screen/region/fullscreen/window 选择器/windowCapture(screen|print)
+              OCR: language/region/window 选择器/noCache
               查找文字: query/matchMode(contains|exact|regex)/ignoreCase/maxResults
               元素检测: fusion/noFusion/region/window 选择器/model/backend/inputSize/confidence/iou/maxDetections
               查找元素: label/text/type 至少一个，其余同元素检测
@@ -71,7 +71,7 @@ public static partial class Program
                 推理缓存配置与命中状态、screens、virtualScreen、元素模型与缓存状态
 
             坐标说明:
-              视觉类动作（screenshot/ocr/find-text/elements/find-element/analyze）
+              视觉类动作（ocr/find-text/elements/find-element/analyze）
               指定窗口选择器时截取该窗口，否则截取 screen（默认 primary）及可选 region；
               指定 image 时分析本地图片。返回的 OCR/元素坐标包含 originX/originY 以及
               screenX/screenY/screenCenterX/screenCenterY，可直接用作 click/move 的屏幕坐标。

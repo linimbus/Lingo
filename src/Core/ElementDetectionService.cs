@@ -100,9 +100,6 @@ public sealed record ElementDetectionData
     public required int ElementCount { get; init; }
     public required ElementDetectionProcessing Processing { get; init; }
     public required bool CacheHit { get; init; }
-
-    /// <summary>Screen capture metadata when the input came from a live screenshot.</summary>
-    public ScreenshotInfo? Screenshot { get; init; }
 }
 
 /// <summary>Combines raw icon detections with OCR lines to label icon/button elements.</summary>
@@ -946,7 +943,6 @@ public sealed class ElementDetectionService : IDisposable
             ElementCount = fused.Count,
             Processing = content.Processing,
             CacheHit = cacheHit,
-            Screenshot = frame.Screenshot,
         };
     }
 

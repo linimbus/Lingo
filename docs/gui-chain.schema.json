@@ -109,7 +109,6 @@
         "image": { "type": "string" },
         "fullscreen": { "type": "boolean" },
         "windowCapture": { "type": "string", "enum": ["screen", "print"] },
-        "savePath": { "type": "string" },
         "mode": { "type": "string", "enum": ["all", "windows", "env", "create", "overwrite", "append"] },
         "query": { "type": "string" },
         "x": { "type": "integer" },

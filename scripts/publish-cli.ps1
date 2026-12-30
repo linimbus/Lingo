@@ -10,7 +10,7 @@
 #
 # Usage:
 #   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\publish-cli.ps1
-#   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\publish-cli.ps1 -Version 1.6.0
+#   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\publish-cli.ps1 -Version 1.7.0
 #   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\publish-cli.ps1 -CpuOnly
 #   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\publish-cli.ps1 -SkipModels
 #   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\publish-cli.ps1 -SkipCli

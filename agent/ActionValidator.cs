@@ -14,7 +14,7 @@ public sealed class ActionValidator
         "dblclick", "rightclick", "mousedown", "mouseup", "hover", "cursor",
         "keydown", "keyup", "focus", "close", "minimize", "maximize", "restore",
         "window-move", "window-resize", "paste", "info", "windows", "ocr", "elements",
-        "find-text", "find-element", "analyze", "screenshot",
+        "find-text", "find-element", "analyze",
     };
 
     private static readonly HashSet<string> ForbiddenStepKeys = new(StringComparer.OrdinalIgnoreCase)

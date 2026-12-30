@@ -1704,7 +1704,7 @@ public sealed class AgentEngine
         var readOnlyActions = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {
             "observe", "info", "windows", "ocr", "elements", "find-text", "find-element", "analyze",
-            "screenshot", "wait", "wait-for", "cursor", "move",
+            "wait", "wait-for", "cursor", "move",
         };
         foreach (JsonNode? node in steps)
         {

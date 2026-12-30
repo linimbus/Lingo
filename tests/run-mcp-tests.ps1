@@ -266,6 +266,20 @@ try {
         Assert-True ($null -ne $tools[0].inputSchema.properties.steps) "schema has steps"
         Assert-True ($null -ne $tools[0].inputSchema.properties.vision) "schema has compact vision options"
         Assert-True ($null -ne $tools[0].inputSchema.properties.window) "schema has shared window selector"
+        $schemaJson = $tools[0].inputSchema | ConvertTo-Json -Depth 40 -Compress
+        Assert-True ($schemaJson -notmatch '"screenshot"') "schema still exposes screenshot action"
+        Assert-True ($schemaJson -notmatch '"savePath"') "schema still exposes savePath option"
+    }
+
+    Run-Test "screenshot_action_removed_via_mcp" {
+        $call = Invoke-ToolCall -Token $script:Token -Id 8 -Arguments ([ordered]@{
+            compact = $true
+            dryRun = $true
+            steps = @(@{ action = "screenshot"; region = @{ x = 0; y = 0; width = 100; height = 80 } })
+        })
+        Assert-Equal $call.Tool.isError $true "screenshot removed isError"
+        Assert-Equal $call.Inner.ok $false "screenshot removed ok"
+        Assert-True ([string]$call.Inner.steps[0].error -match "screenshot") "screenshot removed error should mention action"
     }
 
     Run-Test "call_info_chain" {

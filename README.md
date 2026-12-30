@@ -7,7 +7,7 @@
 1. **统一 JSON 入口**：`lingo-cli actions.json` 或 `Get-Content actions.json -Raw | lingo-cli`，所有配置与参数都在 JSON 中。
 2. **OCR 文字识别**：基于 PP-OCRv5 / PP-OCRv6 多档位 ONNX 模型（默认 `small` = PP-OCRv6 small，可选 `mobile` = PP-OCRv5 mobile 快速档、`server` = PP-OCRv5 server 高精度档），通过 `Microsoft.ML.OnnxRuntime` 执行，返回全文、行/词文本、边界框和中心坐标。
 3. **UI 元素识别**：基于 ONNX Runtime 与 OmniParser `icon_detect_v3`，检测图标、按钮等可交互元素，并融合 OCR 文字生成可读标签。OCR 与元素识别共用同一推理运行时、DirectML（GPU 优先、自动回退 CPU）后端与模型空闲回收缓存。
-4. **截图与视觉定位**：支持主屏、全部显示器虚拟桌面、区域、窗口（含 PrintWindow）截图、PNG 保存、屏幕/图片 OCR 与元素定位。
+4. **视觉定位**：支持主屏、全部显示器虚拟桌面、区域、窗口（含 PrintWindow）实时画面的 OCR 与元素定位，以及本地图片分析；不提供独立截图动作或截图文件保存。
 5. **GUI 动作链控制**：窗口、鼠标、键盘、剪贴板、等待条件与视觉识别可在同一条链中连续执行，支持随机延迟和逐步结果。
 
 它完全在本地运行，不依赖网络或云端视觉 API；结果以 UTF-8 JSON 输出到标准输出或通过根字段 `output` 写入文件。
@@ -30,7 +30,7 @@ lingo-cli --help
 lingo-cli --version
 ```
 
-所有能力均通过动作链 JSON 执行：`analyze`、`screenshot`、`ocr`、`find-text`、`elements`、`find-element`、`info` 等均作为 `action` 使用。
+所有能力均通过动作链 JSON 执行：`analyze`、`ocr`、`find-text`、`elements`、`find-element`、`info` 等均作为 `action` 使用。
 
 最小示例：
 
@@ -54,7 +54,7 @@ lingo-cli --version
   "stopOnError": true,
   "delayBetweenMs": { "min": 100, "max": 300 },
   "timeoutMs": 60000,
-  "allowActions": ["screenshot", "ocr", "click"],
+  "allowActions": ["ocr", "click"],
   "denyActions": ["close"],
   "blockDangerousKeys": true,
   "language": "zh-Hans-CN",
@@ -81,7 +81,7 @@ lingo-cli --version
 | 字段 | 说明 |
 | --- | --- |
 | `dataDir` | 覆盖数据目录（`settings.json`、`Models`、默认缓存） |
-| `dryRun` | `true` 时只校验并返回各步骤计划，不执行截图/OCR/元素检测/输入/等待 |
+| `dryRun` | `true` 时只校验并返回各步骤计划，不执行画面采集/OCR/元素检测/输入/等待 |
 | `output` | 将最终 JSON 结果写入文件（UTF-8）；省略则输出到标准输出 |
 | `compact` | 输出紧凑 JSON |
 | `stopOnError` | 默认 `true`；`false` 时某步失败后继续执行后续步骤 |
@@ -104,7 +104,7 @@ lingo-cli --version
 
 | action | 字段 |
 | --- | --- |
-| `observe` | `mode`: `all`/`windows`/`env`（默认 `all`，OCR 与元素融合识别）；`query` 同时过滤文本与元素；`window`/`screen`/`region`/`image`/`savePath` |
+| `observe` | `mode`: `all`/`windows`/`env`（默认 `all`，OCR 与元素融合识别）；`query` 同时过滤文本与元素；`window`/`screen`/`region`/`image` |
 | `click` | `x`、`y`、`button`、`count`、`modifiers`、`holdMs`（`count:2` 双击，`button:"right"` 右键） |
 | `move` | `x`、`y`、`durationMs`（带 durationMs 为悬停） |
 | `drag` | `from`/`to`、`button`、`modifiers`、`durationMs`、`holdMs` |
@@ -122,7 +122,7 @@ lingo-cli --version
 
 ## 典型动作链示例
 
-### 截屏 + OCR + 元素定位（一条链完成）
+### OCR + 元素定位（一条链完成）
 
 ```json
 {
@@ -131,7 +131,6 @@ lingo-cli --version
   "backend": "cpu",
   "inputSize": 960,
   "steps": [
-    { "action": "screenshot", "windowCapture": "print", "process": "Weixin", "savePath": "C:\\temp\\wechat.png" },
     { "action": "ocr", "process": "Weixin", "noCache": true },
     { "action": "find-text", "process": "Weixin", "query": "发送", "matchMode": "contains", "maxResults": 5 },
     { "action": "find-element", "process": "Weixin", "label": "发送" },
@@ -160,14 +159,13 @@ lingo-cli --version
   "dryRun": true,
   "compact": true,
   "steps": [
-    { "action": "screenshot", "region": { "x": 0, "y": 0, "width": 320, "height": 240 } },
     { "action": "ocr", "image": "C:\\temp\\screen.png" },
     { "action": "click", "x": 5, "y": 5 }
   ]
 }
 ```
 
-全部 34 个动作的完整 JSON 示例见 `src/SKILL.md` 的「全动作示例」章节，JSON Schema 见 `docs/gui-chain.schema.json`。
+完整动作示例见 `src/SKILL.md`，JSON Schema 见 `docs/gui-chain.schema.json`。
 
 ## 目录结构
 
@@ -179,7 +177,7 @@ Lingo/
 │  ├─ Program.Api.cs             # 对 MCP 暴露的统一 JSON 动作链 API
 │  ├─ Program.Help.cs            # 帮助文本
 │  ├─ App/                       # 设置、路径与日志
-│  ├─ Core/                      # OCR、元素检测、截屏、模型与数据结构
+│  ├─ Core/                      # OCR、元素检测、实时画面采集、模型与数据结构
 │  ├─ Mcp/                       # 独立 MCP 服务项目、WPF UI 设置界面、托盘与自动更新
 │  │  ├─ Lingo.Mcp.csproj
 │  │  ├─ Program.cs              # --headless / --tray / 设置界面入口
@@ -247,22 +245,22 @@ Models/
 
 ## 部署步骤
 
-以下以发布包 `1.6.0`、部署目录 `D:\LingoCLI` 为例：
+以下以发布包 `1.7.0`、部署目录 `D:\LingoCLI` 为例：
 
 1. 从 GitHub Release 下载 `lingo-cli-<版本>.zip` 和 `lingo-models-<版本>.zip`。
 2. 解压 CLI zip。CLI zip 内包含一个顶层目录 `lingo-cli-<版本>\`，确保最终的 `lingo-cli.exe`、`SKILL.md` 等文件位于部署目录中：
 
 ```powershell
 New-Item -ItemType Directory -Force D:\LingoCLI | Out-Null
-Expand-Archive .\lingo-cli-1.6.0.zip -DestinationPath D:\LingoCLI -Force
-Move-Item D:\LingoCLI\lingo-cli-1.6.0\* D:\LingoCLI -Force
-Remove-Item D:\LingoCLI\lingo-cli-1.6.0 -Recurse -Force
+Expand-Archive .\lingo-cli-1.7.0.zip -DestinationPath D:\LingoCLI -Force
+Move-Item D:\LingoCLI\lingo-cli-1.7.0\* D:\LingoCLI -Force
+Remove-Item D:\LingoCLI\lingo-cli-1.7.0 -Recurse -Force
 ```
 
 3. 将模型包解压到 `SKILL.md`（以及 `lingo-cli.exe`）所在的目录。模型包内自带 `Models\` 顶层目录，解压后应得到 `Models\icon_detect_v3.onnx` 与 `Models\ocr\` 下的 OCR 模型：
 
 ```powershell
-Expand-Archive .\lingo-models-1.6.0.zip -DestinationPath D:\LingoCLI -Force
+Expand-Archive .\lingo-models-1.7.0.zip -DestinationPath D:\LingoCLI -Force
 ```
 
 4. 验证部署环境与模型状态：
@@ -326,7 +324,7 @@ dotnet build src\Lingo.csproj -c Release
 powershell -NoProfile -ExecutionPolicy Bypass -File tests\run-tests.ps1
 ```
 
-测试覆盖统一 JSON 输入校验、动作链 dry-run、OCR、元素识别、截屏、视觉动作及 `tests/fixtures/screenshots/` 截屏用例与期望结果对比，说明见 `tests/README.md`。
+测试覆盖统一 JSON 输入校验、动作链 dry-run、OCR、元素识别、实时画面分析与本地图片视觉动作，以及 `tests/fixtures/screenshots/` 视觉用例与期望结果对比，说明见 `tests/README.md`。
 
 ## 打包发布
 
@@ -347,7 +345,7 @@ CLI zip 含 `lingo-cli.exe`、.NET 运行库、ONNX Runtime 原生库与 `SKILL.
 ## 推荐 LLM Agent 工作流
 
 1. 不确定环境时先运行包含 `{ "action": "info" }` 的动作链，检查 `ocrLanguages`、`ocrModelAvailable`、`ocrModelTier`、`modelAvailable` 与 `screens[]`。
-2. 需要感知界面时，在动作链中使用 `screenshot`、`ocr`、`find-text`、`elements`、`find-element` 或 `analyze`；本地图片使用 `image` 字段，实时截屏使用 `screen`/`region`/窗口选择器。
+2. 需要感知界面时，在动作链中使用 `observe`、`ocr`、`find-text`、`elements`、`find-element` 或 `analyze`；本地图片使用 `image` 字段，实时画面使用 `screen`/`region`/窗口选择器。
 3. 解析步骤结果：OCR 定位用 `lines[].centerX/centerY` 或 `words[].centerX/centerY`；元素定位用 `elements[].centerX/centerY` 或 `elements[].screenCenterX/screenCenterY`；`find-text` / `find-element` 返回的 `screenCenterX/screenCenterY` 可直接用于后续 `click`。
 4. 将识别、决策与操作合并为一条动作链一次执行；可先用顶层 `dryRun: true` 预演，再正常执行。
 5. 如果 `elements` 返回 `backend=cpu` 且 `requestedBackend=directml`、`backendFallback=true`，说明 DirectML 初始化失败并已回退 CPU；可在 JSON 中设置 `"backend": "cpu"` 消除重试。
@@ -357,7 +355,7 @@ CLI zip 含 `lingo-cli.exe`、.NET 运行库、ONNX Runtime 原生库与 `SKILL.
 - **模型缺失**：CLI/MCP/Agent zip 均不包含模型。将 `lingo-models-<版本>.zip` 解压到程序目录（会得到 `Models\icon_detect_v3.onnx` 与 `Models\ocr\`），或在 JSON `vision` 中使用 `model` / `ocrModelDirectory`、环境变量 `LINGO_ICON_MODEL` / `LINGO_OCR_MODEL_DIR`、`settings.json` 的 `elementModelPath` / `ocrModelDirectory` 指定。`info` 动作会返回 `modelAvailable`、`ocrModelAvailable`、`ocrModelDirectory` 与 `ocrModelError` 便于诊断。
 - **OCR 语言/档位**：PP-OCRv5/v6 模型支持中文与英文标签（`zh-Hans-CN`、`zh-CN`、`en-US`、`en-GB`），通过 `info` 查看 `ocrLanguages[]`、`ocrModelTier` 与 `ocrModelVersion`。默认 `ocrModelTier: "small"`（PP-OCRv6 small），可在 JSON `vision.ocrModelTier`、`settings.json` 或 MCP 设置界面切换 `small` / `mobile` / `server`。
 - **元素识别较慢/内存高**：降低 `inputSize`（如 640）或使用 `region`；高分辨率桌面推荐 960 与 DirectML。重复识别会命中缓存（`cacheHit: true`）；可用 `cacheDir` 指定缓存目录或 `noCache: true` 临时关闭。
-- **截屏失败/黑屏或无法点击输入**：请在已解锁的交互式桌面会话中运行；锁屏/安全桌面（`LockApp` / `LogonUI`）下 Windows 会阻止模拟鼠标键盘，`info` 动作会返回 `secureDesktop: true` 与 `foregroundWindow` 便于诊断，`focus`/`click`/`type` 等动作会返回明确错误。多显示器可通过 `info` 查看 `screens[]` 后在动作中使用 `screen`。使用 `launch` 打开界面时建议同时指定 `waitProcess`/`waitTitle`，动作会自动聚焦等待到的窗口（可用 `focus: false` 关闭）。
+- **画面采集失败/黑屏或无法点击输入**：请在已解锁的交互式桌面会话中运行；锁屏/安全桌面（`LockApp` / `LogonUI`）下 Windows 会阻止模拟鼠标键盘，`info` 动作会返回 `secureDesktop: true` 与 `foregroundWindow` 便于诊断，`focus`/`click`/`type` 等动作会返回明确错误。多显示器可通过 `info` 查看 `screens[]` 后在动作中使用 `screen`。使用 `launch` 打开界面时建议同时指定 `waitProcess`/`waitTitle`，动作会自动聚焦等待到的窗口（可用 `focus: false` 关闭）。
 - **图片格式**：支持 PNG/JPEG/BMP/GIF/TIFF；最大 200,000,000 像素；输出 UTF-8 JSON。
 - **模型许可**：`icon_detect_v3` 来自 Microsoft OmniParser v2，MIT License；PP-OCRv5 / PP-OCRv6 模型来自 PaddleOCR / RapidOCR Model Zoo，Apache License 2.0；许可文本随模型包提供。
 
@@ -491,7 +489,7 @@ GET  http://127.0.0.1:8765/health
   "result": {
     "protocolVersion": "2025-03-26",
     "capabilities": { "tools": { "listChanged": false } },
-    "serverInfo": { "name": "lingo-mcp", "version": "1.6.0" },
+    "serverInfo": { "name": "lingo-mcp", "version": "1.7.0" },
     "instructions": "lingo-mcp runs Windows local visual GUI automation action chains. Call lingo_run_chain with the same JSON object accepted by lingo-cli (steps is required). ..."
   }
 }

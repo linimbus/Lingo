@@ -102,9 +102,6 @@ public sealed record OcrResultData
 
     /// <summary>Optional icon/UI element detection result fused with this OCR result.</summary>
     public ElementDetectionData? Elements { get; init; }
-
-    /// <summary>Screen capture metadata when the input came from a live screenshot.</summary>
-    public ScreenshotInfo? Screenshot { get; init; }
 }
 
 public sealed record OcrModelFiles
@@ -1093,7 +1090,6 @@ public static class OcrService
             CoordinateSpace = "remote-screen-pixels",
             Processing = content.Processing,
             CacheHit = cacheHit,
-            Screenshot = frame.Screenshot,
         };
     }
 

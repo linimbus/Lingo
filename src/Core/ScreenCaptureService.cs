@@ -186,7 +186,7 @@ public static class ScreenCaptureService
 
         if (normalized != "print")
         {
-            throw new LingoException("窗口截图方式只能是 screen 或 print。");
+            throw new LingoException("窗口画面捕获方式只能是 screen 或 print。");
         }
 
         int width = window.Width;
@@ -279,7 +279,7 @@ public static class ScreenCaptureService
         }
         catch (Exception ex) when (ex is not LingoException)
         {
-            throw new LingoException($"窗口截图失败：{ex.Message}");
+            throw new LingoException($"窗口画面捕获失败：{ex.Message}");
         }
     }
 

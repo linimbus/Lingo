@@ -23,7 +23,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tests\run-tests.ps1 -Model D
 # Keep generated fixtures and temporary files for debugging
 powershell -NoProfile -ExecutionPolicy Bypass -File tests\run-tests.ps1 -KeepTemp
 
-# Skip desktop screenshot tests (for headless / CI environments)
+# Skip live desktop capture tests (for headless / CI environments)
 powershell -NoProfile -ExecutionPolicy Bypass -File tests\run-tests.ps1 -SkipScreenshot
 ```
 
@@ -41,11 +41,11 @@ powershell -NoProfile -ExecutionPolicy Bypass -File tests\run-tests.ps1 -SkipScr
 
 - Unified CLI contract: `--help`/`--version`, single JSON file path input, no-argument stdin input, invalid positional arguments and unknown options rejected, invalid/missing JSON and root field validation.
 - Action chain: JSON `dryRun` plans, delay ranges, `stopOnError`, unknown actions, `allowActions`/`denyActions`, dangerous key blocking, root defaults applied to steps.
-- Visual actions: `screenshot`/`ocr`/`find-text`/`elements`/`find-element` dry-run plans and validation; live OCR and element detection through action chains (skipped with `-SkipScreenshot` or when OCR/model unavailable).
+- Visual actions: `ocr`/`find-text`/`elements`/`find-element` dry-run plans and validation; live OCR and element detection through action chains (skipped with `-SkipScreenshot` or when OCR/model unavailable); removed `screenshot` action is rejected and screenshot/savePath fields are absent.
 - OCR: English fixture recognition, region cropping with absolute coordinates, `output` file and `compact`, disk cache hit.
 - Element detection: `analyze` elements-only without fusion, default combined OCR + elements output, region detection coordinates, backend metadata, element box validity.
-- Screenshot: region capture, `screen: "all"` metadata, `fullscreen`, screenshot OCR, screenshot elements-only, default combined screenshot output.
-- Screenshot fixture comparisons: each saved screenshot under `tests/fixtures/screenshots/` is analyzed twice (OCR only, then OCR + elements) and the CLI JSON result is compared with the expectation in `tests/fixtures/expected/` (required OCR text fragments, minimum line/word counts, image bounds, element count range, required element labels/types, detection processing metadata).
+- Live capture: region OCR, `screen: "all"` OCR, `fullscreen` OCR, elements-only and default combined OCR/elements output (no screenshot files or screenshot metadata).
+- Fixture comparisons: each fixture image under `tests/fixtures/screenshots/` is analyzed twice (OCR only, then OCR + elements) and the CLI JSON result is compared with the expectation in `tests/fixtures/expected/` (required OCR text fragments, minimum line/word counts, image bounds, element count range, required element labels/types, detection processing metadata).
 - Environment: `info` action JSON fields.
 - MCP server: `/health`, random token persistence, unauthorized rejection, Bearer auth, `initialize`/notification, `tools/list` schema contract, `lingo_run_chain` CLI-compatible JSON input/output, default cache settings, dry-run visual chain and JSON-RPC error mapping.
 

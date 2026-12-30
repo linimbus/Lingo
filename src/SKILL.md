@@ -35,7 +35,7 @@ description: Windows built-in local vision (OCR + UI element detection) and GUI 
 
 | action | 字段 |
 | --- | --- |
-| `observe` | `mode`: `all`/`windows`/`env`（默认 `all`，OCR 与元素融合在一次识别中）；`query` 同时过滤 OCR 文本与元素；`window`/`screen`/`region`/`image`/`fullscreen`/`savePath` |
+| `observe` | `mode`: `all`/`windows`/`env`（默认 `all`，OCR 与元素融合在一次识别中）；`query` 同时过滤 OCR 文本与元素；`window`/`screen`/`region`/`image`/`fullscreen` |
 | `click` | `x`、`y`（省略点击当前位置）、`button`: `left`/`right`/`middle`、`count`、`modifiers`、`holdMs` |
 | `move` | `x`、`y`、`durationMs`（带 durationMs 为悬停） |
 | `drag` | `from`/`to` 点对象、`button`、`modifiers`、`durationMs`、`holdMs` |
@@ -143,4 +143,4 @@ description: Windows built-in local vision (OCR + UI element detection) and GUI 
 
 动作链返回 `ok`、`action: "chain"`、`stepCount`、`completed`、`failed`、`elapsedMs` 和 `steps[]`。每个步骤包含 `action`、`ok`、`elapsedMs`，失败时包含 `error`。
 
-`observe` 默认一次返回截图/窗口信息、OCR 文本与融合元素、窗口列表；OCR 不再单独作为 mode，使用 `query` 可同时过滤 OCR 行和元素；`mode: "windows"` 只返回环境与窗口列表，`mode: "env"` 只返回环境信息。
+`observe` 默认一次返回窗口/环境信息、OCR 文本与融合元素、窗口列表；OCR 不再单独作为 mode，使用 `query` 可同时过滤 OCR 行和元素；`mode: "windows"` 只返回环境与窗口列表，`mode: "env"` 只返回环境信息。

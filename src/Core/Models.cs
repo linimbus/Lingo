@@ -21,7 +21,7 @@ public sealed record FrameSnapshot
     public ScreenshotInfo? Screenshot { get; init; }
 }
 
-/// <summary>Describes the screen area captured for a screenshot-based recognition request.</summary>
+/// <summary>Describes the screen area captured for a live-screen recognition request.</summary>
 public sealed record ScreenshotInfo
 {
     public required string Selection { get; init; }

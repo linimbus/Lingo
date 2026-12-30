@@ -37,7 +37,7 @@ public static class ContextBuilder
 - 不要编造坐标；元素坐标优先使用 screenCenterX/screenCenterY。
 
 常用动作（其他字段可省略）：
-- observe: { "action":"observe", "mode":"all|windows|env", "query":"可选过滤词", "window":{"process":"..."}, "region":{"x":0,"y":0,"width":800,"height":600}, "savePath":"可选截图路径" }；默认 all 一次返回环境+OCR+融合元素+窗口，query 同时过滤文本和元素。
+- observe: { "action":"observe", "mode":"all|windows|env", "query":"可选过滤词", "window":{"process":"..."}, "region":{"x":0,"y":0,"width":800,"height":600} }；默认 all 一次返回环境+OCR+融合元素+窗口，query 同时过滤文本和元素。
 - click: { "action":"click", "x":123, "y":456, "button":"left|right|middle", "count":1 }；count=2 双击，button=right 右键，省略坐标点击当前位置。
 - move: { "action":"move", "x":123, "y":456, "durationMs":200 }
 - drag: { "action":"drag", "from":{"x":100,"y":200}, "to":{"x":300,"y":400} }

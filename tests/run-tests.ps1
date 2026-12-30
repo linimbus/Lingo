@@ -242,15 +242,21 @@ function Assert-ElementShape {
     }
 }
 
-function Assert-ScreenshotShape {
-    param($Json, [string]$Selection, [int]$Width, [int]$Height, [string]$Context)
-    Assert-HasProperty $Json "screenshot" $Context
-    $shot = $Json.screenshot
-    Assert-Equal $shot.selection $Selection "$Context screenshot.selection"
-    Assert-True ($shot.width -ge $Width -and $shot.height -ge $Height) "$Context screenshot dimensions smaller than requested region"
-    Assert-True ($shot.width -gt 0 -and $shot.height -gt 0) "$Context screenshot dimensions must be positive"
-    Assert-Equal $Json.fullWidth $shot.width "$Context fullWidth matches screenshot.width"
-    Assert-Equal $Json.fullHeight $shot.height "$Context fullHeight matches screenshot.height"
+function Assert-NoScreenshotFields {
+    param($Json, [string]$Context)
+    Assert-NoProperty $Json "screenshot" $Context
+    Assert-NoProperty $Json "savePath" $Context
+    Assert-NoProperty $Json "saved" $Context
+    Assert-NoProperty $Json "savedImagePath" $Context
+}
+
+function Assert-LiveRegionShape {
+    param($Json, [int]$Width, [int]$Height, [string]$Context)
+    Assert-HasProperty $Json "region" $Context
+    Assert-Equal $Json.region.width $Width "$Context region.width"
+    Assert-Equal $Json.region.height $Height "$Context region.height"
+    Assert-True ($Json.fullWidth -ge $Width -and $Json.fullHeight -ge $Height) "$Context full dimensions smaller than requested region"
+    Assert-NoScreenshotFields $Json $Context
 }
 
 function Normalize-Text([string]$Text) {
@@ -474,7 +480,7 @@ try {
         Write-Info "Icon model: $($script:ModelPath)"
     }
     else {
-        Write-Info "Icon model not found; element/screenshot-element positive tests will be skipped."
+        Write-Info "Icon model not found; element/live-element positive tests will be skipped."
     }
 
     $fixtures = New-FixtureImages
@@ -511,7 +517,7 @@ try {
         Assert-ExitCode $res 0 "--help"
         Assert-True ($res.Stdout -match "steps") "--help missing steps"
         Assert-True ($res.Stdout -match "analyze") "--help missing analyze action"
-        Assert-True ($res.Stdout -match "screenshot") "--help missing screenshot action"
+        Assert-True ($res.Stdout -notmatch "screenshot") "--help still mentions removed screenshot action"
         Assert-True ($res.Stdout -match "ocr") "--help missing ocr action"
         Assert-True ($res.Stdout -match "elements") "--help missing elements action"
         Assert-True ($res.Stdout -match "info") "--help missing info action"
@@ -719,29 +725,26 @@ try {
             compact = $true
             dryRun = $true
             steps = @(
-                @{ action = "screenshot"; savePath = $shotPath; region = @{ x = 0; y = 0; width = 100; height = 80 } },
-                @{ action = "ocr"; language = "en-US"; noCache = $true },
+                @{ action = "ocr"; language = "en-US"; noCache = $true; savePath = $shotPath },
                 @{ action = "find-text"; query = "LINGO"; matchMode = "regex"; ignoreCase = $false; maxResults = 5 },
                 @{ action = "elements"; fusion = $true; inputSize = 640 },
-                @{ action = "find-element"; label = "send"; type = "button" },
-                @{ action = "screenshot"; process = "LingoNoSuchProcess"; fullscreen = $true }
+                @{ action = "find-element"; label = "send"; type = "button" }
             )
         }
         $json = Get-ChainJson -Chain $chain
         Assert-Equal $json.ok $true "gui_visual_dryrun ok"
-        Assert-Equal $json.stepCount 6 "gui_visual_dryrun stepCount"
-        Assert-Equal $json.completed 6 "gui_visual_dryrun completed"
+        Assert-Equal $json.stepCount 4 "gui_visual_dryrun stepCount"
+        Assert-Equal $json.completed 4 "gui_visual_dryrun completed"
         $steps = @($json.steps)
-        Assert-Equal $steps.Count 6 "gui_visual_dryrun steps count"
+        Assert-Equal $steps.Count 4 "gui_visual_dryrun steps count"
         foreach ($step in $steps) {
             Assert-Equal $step.evaluated $false "gui_visual_dryrun $($step.action) evaluated"
+            Assert-NoScreenshotFields $step "gui_visual_dryrun $($step.action)"
         }
-        Assert-Equal $steps[0].saved $false "gui_visual_dryrun screenshot saved"
-        Assert-Equal $steps[0].savePath $shotPath "gui_visual_dryrun savePath"
         Assert-True (-not (Test-Path $shotPath)) "gui_visual_dryrun should not create image"
-        Assert-Equal @($steps[2].matches).Count 0 "gui_visual_dryrun find-text matches"
-        Assert-Equal @($steps[3].elements).Count 0 "gui_visual_dryrun elements"
-        Assert-Equal @($steps[4].matches).Count 0 "gui_visual_dryrun find-element matches"
+        Assert-Equal @($steps[1].matches).Count 0 "gui_visual_dryrun find-text matches"
+        Assert-Equal @($steps[2].elements).Count 0 "gui_visual_dryrun elements"
+        Assert-Equal @($steps[3].matches).Count 0 "gui_visual_dryrun find-element matches"
     }
 
     Run-Test "gui_visual_action_validation" {
@@ -753,7 +756,7 @@ try {
                 @{ action = "find-text" },
                 @{ action = "find-text"; query = "x"; matchMode = "bad" },
                 @{ action = "find-element" },
-                @{ action = "screenshot"; fullscreen = $true; region = "0,0,10,10" },
+                @{ action = "ocr"; fullscreen = $true; region = "0,0,10,10" },
                 @{ action = "ocr"; windowCapture = "bad" }
             )
         }
@@ -785,25 +788,23 @@ try {
         $chain = @{
             compact = $true
             steps = @(
-                @{ action = "screenshot"; region = $region },
                 @{ action = "ocr"; language = $script:OcrLanguage; region = $region; noCache = $true },
                 @{ action = "find-text"; query = "^.*$"; matchMode = "regex"; ignoreCase = $true; maxResults = 3; language = $script:OcrLanguage; region = $region; noCache = $true }
             )
         }
         $json = Get-ChainJson -Chain $chain
         Assert-Equal $json.ok $true "gui_visual_ocr ok"
-        Assert-Equal $json.completed 3 "gui_visual_ocr completed"
+        Assert-Equal $json.completed 2 "gui_visual_ocr completed"
         $steps = @($json.steps)
-        Assert-Equal $steps[0].evaluated $true "gui_visual_ocr screenshot evaluated"
-        Assert-Equal $steps[0].width 200 "gui_visual_ocr screenshot width"
-        Assert-Equal $steps[0].height 120 "gui_visual_ocr screenshot height"
-        Assert-Equal $steps[1].evaluated $true "gui_visual_ocr evaluated"
-        Assert-HasProperty $steps[1] "hasText" "gui_visual_ocr hasText"
-        Assert-Equal $steps[1].region.width 200 "gui_visual_ocr region width"
-        Assert-Equal $steps[1].region.height 120 "gui_visual_ocr region height"
-        Assert-Equal $steps[2].evaluated $true "gui_visual_find_text evaluated"
-        Assert-HasProperty $steps[2] "matches" "gui_visual_find_text matches"
-        Assert-HasProperty $steps[2] "originX" "gui_visual_find_text originX"
+        Assert-Equal $steps[0].evaluated $true "gui_visual_ocr evaluated"
+        Assert-HasProperty $steps[0] "hasText" "gui_visual_ocr hasText"
+        Assert-Equal $steps[0].region.width 200 "gui_visual_ocr region width"
+        Assert-Equal $steps[0].region.height 120 "gui_visual_ocr region height"
+        Assert-NoScreenshotFields $steps[0] "gui_visual_ocr"
+        Assert-Equal $steps[1].evaluated $true "gui_visual_find_text evaluated"
+        Assert-HasProperty $steps[1] "matches" "gui_visual_find_text matches"
+        Assert-HasProperty $steps[1] "originX" "gui_visual_find_text originX"
+        Assert-NoScreenshotFields $steps[1] "gui_visual_find_text"
     }
 
     Run-Test "gui_visual_actions_elements" {
@@ -830,11 +831,11 @@ try {
         Assert-HasProperty $steps[1] "count" "gui_visual_find_element count"
     }
 
-    Run-Test "screenshot_option_validation" {
-        Assert-StepFails -Step @{ action = "screenshot"; screen = "display-x" } -Context "screenshot invalid screen" | Out-Null
-        Assert-StepFails -Step @{ action = "screenshot"; screen = 999 } -Context "screenshot out-of-range screen index" | Out-Null
-        Assert-StepFails -Step @{ action = "screenshot"; fullscreen = $true; region = "0,0,10,10" } -Context "screenshot fullscreen with region" | Out-Null
-        Assert-StepFails -Step @{ action = "screenshot"; region = "0,0,0,10" } -Context "screenshot invalid region" | Out-Null
+    Run-Test "screenshot_action_removed" {
+        $dry = Assert-StepFails -Step @{ action = "screenshot"; dryRun = $true; region = @{ x = 0; y = 0; width = 100; height = 80 } } -Context "screenshot action removed dryRun"
+        Assert-True ($dry.error -match "screenshot") "removed screenshot action error should mention action name"
+        $live = Assert-StepFails -Step @{ action = "screenshot"; region = "0,0,0,10" } -Context "screenshot action removed live"
+        Assert-True ($live.error -match "screenshot") "removed screenshot action live error should mention action name"
     }
 
     Run-Test "info_reports_environment" {
@@ -1062,79 +1063,76 @@ try {
     # Screenshot capability
     # ---------------------------------------------------------------------
 
-    Run-Test "screenshot_region_ocr" {
-        if ($SkipScreenshot) { Skip "screenshot tests skipped"; return }
+    Run-Test "live_region_ocr" {
+        if ($SkipScreenshot) { Skip "live screen tests skipped"; return }
         if (-not $script:OcrLanguage) { Skip "no OCR language installed"; return }
         $json = Get-ActionJson -Chain @{
             compact = $true
             steps = @(@{ action = "analyze"; ocr = $true; region = @{ x = 0; y = 0; width = 320; height = 240 }; language = $script:OcrLanguage; noCache = $true })
         }
-        Assert-ScreenshotShape $json "primary" 320 240 "screenshot_region_ocr"
-        Assert-OcrShape $json $json.screenshot.width $json.screenshot.height "screenshot_region_ocr"
-        Assert-Equal $json.region.x 0 "screenshot_region_ocr region.x"
-        Assert-Equal $json.region.y 0 "screenshot_region_ocr region.y"
-        Assert-Equal $json.region.width 320 "screenshot_region_ocr region.width"
-        Assert-Equal $json.region.height 240 "screenshot_region_ocr region.height"
-        Assert-NoProperty $json "elements" "screenshot_region_ocr"
+        Assert-LiveRegionShape $json 320 240 "live_region_ocr"
+        Assert-OcrShape $json $json.fullWidth $json.fullHeight "live_region_ocr"
+        Assert-Equal $json.region.x 0 "live_region_ocr region.x"
+        Assert-Equal $json.region.y 0 "live_region_ocr region.y"
+        Assert-NoProperty $json "elements" "live_region_ocr"
     }
 
-    Run-Test "screenshot_all_screens_metadata" {
-        if ($SkipScreenshot) { Skip "screenshot tests skipped"; return }
+    Run-Test "live_all_screens_ocr" {
+        if ($SkipScreenshot) { Skip "live screen tests skipped"; return }
         if (-not $script:OcrLanguage) { Skip "no OCR language installed"; return }
         $json = Get-ActionJson -Chain @{
             compact = $true
             steps = @(@{ action = "analyze"; screen = "all"; region = @{ x = 0; y = 0; width = 160; height = 120 }; ocr = $true; language = $script:OcrLanguage; noCache = $true })
         }
-        Assert-ScreenshotShape $json "all" 160 120 "screenshot_all"
-        Assert-Equal $json.screenshot.screenIndex -1 "screenshot_all screenIndex"
-        Assert-Equal $json.screenshot.deviceName "all" "screenshot_all deviceName"
-        Assert-OcrShape $json $json.screenshot.width $json.screenshot.height "screenshot_all"
+        Assert-LiveRegionShape $json 160 120 "live_all_screens"
+        Assert-OcrShape $json $json.fullWidth $json.fullHeight "live_all_screens"
     }
 
-    Run-Test "screenshot_fullscreen_ocr" {
-        if ($SkipScreenshot) { Skip "screenshot tests skipped"; return }
+    Run-Test "live_fullscreen_ocr" {
+        if ($SkipScreenshot) { Skip "live screen tests skipped"; return }
         if (-not $script:OcrLanguage) { Skip "no OCR language installed"; return }
         $json = Get-ActionJson -Chain @{
             compact = $true
             steps = @(@{ action = "analyze"; fullscreen = $true; ocr = $true; language = $script:OcrLanguage; noCache = $true })
         }
-        Assert-ScreenshotShape $json "primary" 1 1 "screenshot_fullscreen"
-        Assert-Equal $json.region.x 0 "screenshot_fullscreen region.x"
-        Assert-Equal $json.region.y 0 "screenshot_fullscreen region.y"
-        Assert-Equal $json.region.width $json.screenshot.width "screenshot_fullscreen region.width"
-        Assert-Equal $json.region.height $json.screenshot.height "screenshot_fullscreen region.height"
-        Assert-OcrShape $json $json.screenshot.width $json.screenshot.height "screenshot_fullscreen"
+        Assert-NoScreenshotFields $json "live_fullscreen"
+        Assert-True ($json.fullWidth -gt 0 -and $json.fullHeight -gt 0) "live_fullscreen dimensions must be positive"
+        Assert-Equal $json.region.x 0 "live_fullscreen region.x"
+        Assert-Equal $json.region.y 0 "live_fullscreen region.y"
+        Assert-Equal $json.region.width $json.fullWidth "live_fullscreen region.width"
+        Assert-Equal $json.region.height $json.fullHeight "live_fullscreen region.height"
+        Assert-OcrShape $json $json.fullWidth $json.fullHeight "live_fullscreen"
     }
 
-    Run-Test "screenshot_elements_only" {
-        if ($SkipScreenshot) { Skip "screenshot tests skipped"; return }
+    Run-Test "live_elements_only" {
+        if ($SkipScreenshot) { Skip "live screen tests skipped"; return }
         if (-not $script:ModelPath) { Skip "icon_detect_v3.onnx not available"; return }
         $json = Get-ActionJson -Chain @{
             compact = $true
             steps = @(@{ action = "analyze"; elements = $true; fusion = $false; region = @{ x = 0; y = 0; width = 320; height = 240 }; model = $script:ModelPath; backend = "cpu"; inputSize = 320; noCache = $true })
         }
-        Assert-ScreenshotShape $json "primary" 320 240 "screenshot_elements"
-        Assert-HasProperty $json "elements" "screenshot_elements"
-        Assert-NoProperty $json "text" "screenshot_elements"
-        Assert-Equal $json.elementCount (@($json.elements).Count) "screenshot_elements elementCount"
-        Assert-ElementShape $json.elements $json.screenshot.width $json.screenshot.height $true "screenshot_elements"
-        Assert-Equal $json.processing.backend "cpu" "screenshot_elements backend"
+        Assert-LiveRegionShape $json 320 240 "live_elements"
+        Assert-HasProperty $json "elements" "live_elements"
+        Assert-NoProperty $json "text" "live_elements"
+        Assert-Equal $json.elementCount (@($json.elements).Count) "live_elements elementCount"
+        Assert-ElementShape $json.elements $json.fullWidth $json.fullHeight $true "live_elements"
+        Assert-Equal $json.processing.backend "cpu" "live_elements backend"
     }
 
-    Run-Test "screenshot_default_returns_ocr_and_elements" {
-        if ($SkipScreenshot) { Skip "screenshot tests skipped"; return }
+    Run-Test "live_default_returns_ocr_and_elements" {
+        if ($SkipScreenshot) { Skip "live screen tests skipped"; return }
         if (-not $script:ModelPath) { Skip "icon_detect_v3.onnx not available"; return }
         if (-not $script:OcrLanguage) { Skip "no OCR language installed"; return }
         $json = Get-ActionJson -Chain @{
             compact = $true
             steps = @(@{ action = "analyze"; region = @{ x = 0; y = 0; width = 160; height = 120 }; language = $script:OcrLanguage; model = $script:ModelPath; backend = "cpu"; inputSize = 320; noCache = $true })
         }
-        Assert-ScreenshotShape $json "primary" 160 120 "screenshot_default"
-        Assert-OcrShape $json $json.screenshot.width $json.screenshot.height "screenshot_default"
-        Assert-HasProperty $json "elements" "screenshot_default"
-        Assert-HasProperty $json.elements "elements" "screenshot_default elements object"
-        Assert-Equal $json.elements.elementCount (@($json.elements.elements).Count) "screenshot_default nested elementCount"
-        Assert-ElementShape $json.elements.elements $json.screenshot.width $json.screenshot.height $false "screenshot_default"
+        Assert-LiveRegionShape $json 160 120 "live_default"
+        Assert-OcrShape $json $json.fullWidth $json.fullHeight "live_default"
+        Assert-HasProperty $json "elements" "live_default"
+        Assert-HasProperty $json.elements "elements" "live_default elements object"
+        Assert-Equal $json.elements.elementCount (@($json.elements.elements).Count) "live_default nested elementCount"
+        Assert-ElementShape $json.elements.elements $json.fullWidth $json.fullHeight $false "live_default"
     }
 
     # ---------------------------------------------------------------------

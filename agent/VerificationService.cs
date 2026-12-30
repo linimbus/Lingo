@@ -13,7 +13,7 @@ public static class VerificationService
     private static readonly HashSet<string> ReadOnlyActions = new(StringComparer.OrdinalIgnoreCase)
     {
         "observe", "info", "windows", "ocr", "elements", "find-text", "find-element", "analyze",
-        "screenshot", "wait", "wait-for", "cursor",
+        "wait", "wait-for", "cursor",
     };
 
     public static bool IsReadOnlyChain(JsonObject chain)
