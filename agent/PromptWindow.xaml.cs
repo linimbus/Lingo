@@ -2,13 +2,12 @@ using System.Windows;
 
 namespace LingoAgent;
 
-public partial class PromptWindow : Wpf.Ui.Controls.FluentWindow
+public partial class PromptWindow : Window
 {
     public PromptWindow(string title, string prompt, string defaultValue)
     {
         InitializeComponent();
         Title = title;
-        WindowTitleBar.Title = title;
         PromptText.Text = prompt;
         ValueBox.Text = defaultValue;
         Loaded += (_, _) =>

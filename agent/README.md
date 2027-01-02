@@ -1,6 +1,6 @@
 # LinGo Agent
 
-独立于 `lingo-cli` 与 `lingo-mcp` 源码的 Windows 桌面 GUI Agent，界面使用 **WPF + WPF UI（Fluent）** 实现，支持 PerMonitorV2 DPI 自适应。
+独立于 `lingo-mcp` 源码的 Windows 桌面 GUI Agent，界面使用**纯 WPF**（原生控件 + 自建浅色主题，不依赖第三方 UI 库）实现，支持 PerMonitorV2 DPI 自适应；发布包为单文件自包含 exe（`lingo-agent-<版本>.zip` 内只有 `lingo-agent.exe`），内置 .NET 10 运行时与全部依赖，无需目标机器预装 .NET 10 Runtime。
 
 ## 功能
 
@@ -34,7 +34,7 @@ dotnet build agent\Lingo.Agent.csproj -c Debug
 agent\bin\Debug\net10.0-windows10.0.19041.0\lingo-agent.exe
 ```
 
-首次运行会读取 `%APPDATA%\LingoControl\mcp.json` 自动导入本机 `lingo-mcp` 配置（如存在），也可以在「模型 / MCP / 语音设置」中手动配置。
+首次运行会读取 `%APPDATA%\LingoControl\lingo.db`（`mcp_config` 表）或旧版 `%APPDATA%\LingoControl\mcp.json` 自动导入本机 `lingo-mcp` 配置（如存在），也可以在「模型 / MCP / 语音设置」中手动配置。
 
 数据目录：`%APPDATA%\LingoAgent`
 
@@ -44,6 +44,7 @@ agent\bin\Debug\net10.0-windows10.0.19041.0\lingo-agent.exe
   - 已验证动作链长期记忆 `action_chains`（首次创建时内置「读取当前环境信息」「等待界面稳定」「查看可见窗口列表」等只读示例）
 - `artifacts\<sessionId>\`：任务步骤截图（数据库只保存路径）
 - 设置 → 通用与语音 提供「备份数据库」「导出 JSON」「导入 JSON」：数据库备份保留本机 DPAPI 加密密钥；JSON 不含 API Key / Token，导入时自动保留本机同名配置密钥
+- 设置 → 通用与语音 提供「更新代理」（http / https / socks5，默认为空即直连，支持 `主机:端口` 或完整 URL 及 `用户名:密码@`）：保存后会同步到本机 MCP 配置，软件更新（检查 Release、下载程序包与模型包）将使用该代理；MCP 设置界面的「启动与更新」页也可独立配置
 
 ## 交互方式
 
@@ -60,6 +61,6 @@ agent\bin\Debug\net10.0-windows10.0.19041.0\lingo-agent.exe
 ## 打包
 
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts\publish-cli.ps1 -SkipCli -SkipMcp -SkipModels
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\publish.ps1 -SkipMcp -SkipModels
 # 或使用完整发布脚本，生成独立的 lingo-agent-<version>.zip
 ```

@@ -1,7 +1,7 @@
-<ui:FluentWindow x:Class="LingoAgent.MainWindow"
+<Window x:Class="LingoAgent.MainWindow"
                  xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
                  xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-                 xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
+                 xmlns:ui="clr-namespace:LingoAgent.Ui"
                  Title="LinGo Agent"
                  Icon="Assets/app.ico"
                  Width="1240"
@@ -9,8 +9,6 @@
                  MinWidth="1000"
                  MinHeight="660"
                  WindowStartupLocation="CenterScreen"
-                 ExtendsContentIntoTitleBar="True"
-                 WindowBackdropType="Mica"
                  Background="{StaticResource AgentBg}"
                  FontFamily="Microsoft YaHei UI">
     <Grid>
@@ -26,8 +24,6 @@
             <RowDefinition Height="Auto" />
             <RowDefinition Height="*" />
         </Grid.RowDefinitions>
-
-        <ui:TitleBar Grid.Row="0" Title="LinGo Agent" />
 
         <Grid Grid.Row="1">
             <Grid.ColumnDefinitions>
@@ -54,33 +50,31 @@
                                 <ColumnDefinition Width="*" />
                                 <ColumnDefinition Width="0.9*" />
                             </Grid.ColumnDefinitions>
-                            <ui:Button Grid.Column="0"
+                            <Button Grid.Column="0"
                                        Content="新建会话"
-                                       Appearance="Primary"
+                                       Style="{StaticResource PrimaryButtonStyle}"
                                        Height="34"
                                        FontSize="12"
                                        Padding="4,0"
                                        Margin="0,0,4,0"
                                        Click="NewSession_Click" />
-                            <ui:Button Grid.Column="1"
+                            <Button Grid.Column="1"
                                        Content="重命名"
-                                       Appearance="Secondary"
                                        Height="34"
                                        FontSize="12"
                                        Padding="4,0"
                                        Margin="0,0,4,0"
                                        Click="RenameSession_Click" />
-                            <ui:Button Grid.Column="2"
+                            <Button Grid.Column="2"
                                        Content="删除"
-                                       Appearance="Danger"
+                                       Style="{StaticResource DangerButtonStyle}"
                                        Height="34"
                                        FontSize="12"
                                        Padding="4,0"
                                        Click="DeleteSession_Click" />
                         </Grid>
-                        <ui:Button x:Name="SystemSettingsButton"
+                        <Button x:Name="SystemSettingsButton"
                                    Content="系统设置"
-                                   Appearance="Secondary"
                                    Height="36"
                                    HorizontalAlignment="Stretch"
                                    Margin="0,8,0,0"
@@ -202,29 +196,25 @@
                                        VerticalAlignment="Center"
                                        TextTrimming="CharacterEllipsis" />
                             <StackPanel Grid.Column="1" Orientation="Horizontal">
-                                <ui:Button x:Name="ResumeCheckpointButton"
+                                <Button x:Name="ResumeCheckpointButton"
                                            Content="恢复任务"
-                                           Appearance="Caution"
+                                           Style="{StaticResource CautionButtonStyle}"
                                            Margin="0,0,6,0"
                                            Visibility="Collapsed"
                                            Click="ResumeCheckpoint_Click" />
-                                <ui:Button x:Name="CreateActionChainButton"
+                                <Button x:Name="CreateActionChainButton"
                                            Content="创建动作链"
-                                           Appearance="Secondary"
                                            Margin="0,0,6,0"
                                            Click="CreateActionChain_Click" />
-                                <ui:Button x:Name="ContextButton"
+                                <Button x:Name="ContextButton"
                                            Content="上下文 0%"
-                                           Appearance="Secondary"
                                            Margin="0,0,6,0"
                                            ToolTip="查看上下文占用并压缩上下文"
                                            Click="ContextButton_Click" />
-                                <ui:Button Content="动作链记忆"
-                                           Appearance="Secondary"
+                                <Button Content="动作链记忆"
                                            Margin="0,0,6,0"
                                            Click="Memory_Click" />
-                                <ui:Button Content="回放当前会话"
-                                           Appearance="Secondary"
+                                <Button Content="回放当前会话"
                                            Margin="0,0,6,0"
                                            Click="Replay_Click" />
                                 <CheckBox x:Name="DebugSwitch"
@@ -236,9 +226,8 @@
                                           ToolTip="显示 OCR、元素识别、思考、动作与校验等调试信息"
                                           Checked="DebugSwitch_Changed"
                                           Unchecked="DebugSwitch_Changed" />
-                                <ui:Button x:Name="DebugFoldButton"
+                                <Button x:Name="DebugFoldButton"
                                            Content="展开调试"
-                                           Appearance="Secondary"
                                            Click="DebugFold_Click" />
                             </StackPanel>
                         </Grid>
@@ -314,19 +303,18 @@
                                    Margin="0,4,12,4"
                                    MaxWidth="620"
                                    TextWrapping="Wrap" />
-                        <ui:Button x:Name="MemoryDeclineButton"
+                        <Button x:Name="MemoryDeclineButton"
                                    Content="不保存"
-                                   Appearance="Secondary"
                                    Margin="0,0,8,0"
                                    Visibility="Collapsed"
                                    Click="DeclineMemory_Click" />
-                        <ui:Button x:Name="ContinueHumanButton"
+                        <Button x:Name="ContinueHumanButton"
                                    Content="继续执行"
-                                   Appearance="Caution"
+                                   Style="{StaticResource CautionButtonStyle}"
                                    Margin="0,0,8,0"
                                    Click="ContinueHuman_Click" />
-                        <ui:Button Content="取消任务"
-                                   Appearance="Danger"
+                        <Button Content="取消任务"
+                                   Style="{StaticResource DangerButtonStyle}"
                                    Click="StopCurrentTask_Click" />
                     </WrapPanel>
                 </Border>
@@ -339,15 +327,14 @@
                             <ColumnDefinition Width="Auto" />
                             <ColumnDefinition Width="Auto" />
                         </Grid.ColumnDefinitions>
-                        <ui:Button x:Name="VoiceButton"
+                        <Button x:Name="VoiceButton"
                                    Grid.Column="0"
                                    Content="语音输入"
-                                   Appearance="Secondary"
                                    Height="60"
                                    Width="88"
                                    Margin="0,0,10,0"
                                    Click="Voice_Click" />
-                        <ui:TextBox x:Name="InputBox"
+                        <TextBox x:Name="InputBox"
                                     Grid.Column="1"
                                     AcceptsReturn="True"
                                     TextWrapping="Wrap"
@@ -355,20 +342,20 @@
                                     BorderThickness="0"
                                     Background="Transparent"
                                     FontSize="14"
-                                    PlaceholderText="输入任务，例如：打开记事本并输入 hello...（Enter 发送，Shift+Enter 换行）"
-                                    PreviewKeyDown="InputBox_PreviewKeyDown" />
-                        <ui:Button x:Name="SendButton"
+                                    ui:TextBoxHelper.Placeholder="输入任务，例如：打开记事本并输入 hello...（Enter 发送，Shift+Enter 换行）"
+                                    PreviewKeyDown="InputBox_PreviewKeyDown" VerticalContentAlignment="Top" />
+                        <Button x:Name="SendButton"
                                    Grid.Column="2"
                                    Content="发送"
-                                   Appearance="Primary"
+                                   Style="{StaticResource PrimaryButtonStyle}"
                                    Height="60"
                                    Width="78"
                                    Margin="10,0,8,0"
                                    Click="Send_Click" />
-                        <ui:Button x:Name="StopButton"
+                        <Button x:Name="StopButton"
                                    Grid.Column="3"
                                    Content="停止"
-                                   Appearance="Danger"
+                                   Style="{StaticResource DangerButtonStyle}"
                                    Height="60"
                                    Width="66"
                                    Click="StopCurrentTask_Click" />
@@ -393,4 +380,4 @@
             </Grid>
         </Grid>
     </Grid>
-</ui:FluentWindow>
+</Window>

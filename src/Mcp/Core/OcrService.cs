@@ -789,21 +789,21 @@ public static class OcrService
             }
         }
 
-        string? cacheDirectory = null;
+        string? cacheDatabase = null;
         string? diskKey = null;
         int maxFiles = DefaultOcrCacheMaxFiles;
         if (settings is { OcrCacheEnabled: true })
         {
             try
             {
-                cacheDirectory = GetOcrCacheDirectory(settings);
+                cacheDatabase = ElementDetectionService.ResolveElementCacheDatabasePath(settings);
                 maxFiles = NormalizeOcrCacheMaxFiles(settings.OcrCacheMaxFiles);
                 string pixelHash = ComputeFramePixelHash(frame.Bgra, frame.Width, frame.Height);
                 string geometry = string.Join(
                     ",", frame.X, frame.Y, frame.Width, frame.Height, frame.FullWidth, frame.FullHeight);
                 diskKey = HashText(string.Join(
                     "|", "ocr-v" + OcrCacheFormatVersion, "ppocr", pixelHash, geometry, langKey, backend, models.Stamp));
-                if (TryReadDiskCache(cacheDirectory, diskKey, frame, out OcrContent diskHit))
+                if (TryReadDiskCache(cacheDatabase, diskKey, frame, out OcrContent diskHit))
                 {
                     if (memoryKey is not null)
                     {
@@ -816,7 +816,7 @@ public static class OcrService
             catch (Exception ex) when (ex is not OperationCanceledException and not OcrException)
             {
                 // Cache resolution or hashing is optional; a bad path must never break OCR.
-                cacheDirectory = null;
+                cacheDatabase = null;
                 diskKey = null;
             }
         }
@@ -830,9 +830,9 @@ public static class OcrService
             RememberMemory(memoryKey, content);
         }
 
-        if (cacheDirectory is not null && diskKey is not null)
+        if (cacheDatabase is not null && diskKey is not null)
         {
-            TryWriteDiskCache(cacheDirectory, diskKey, content, maxFiles);
+            TryWriteDiskCache(cacheDatabase, diskKey, content, maxFiles);
         }
 
         return (content, false);
@@ -873,26 +873,28 @@ public static class OcrService
         return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(value))).ToLowerInvariant();
     }
 
-    private static string GetDiskCachePath(string directory, string key)
-    {
-        string shard = key.Length >= 2 ? key[..2] : "00";
-        return Path.Combine(directory, shard, key + ".json");
-    }
-
     private static bool TryReadDiskCache(
-        string directory, string key, FrameSnapshot frame, out OcrContent content)
+        string databasePath, string key, FrameSnapshot frame, out OcrContent content)
     {
         content = null!;
-        string path = GetDiskCachePath(directory, key);
-        if (!File.Exists(path))
+        string? payload;
+        try
+        {
+            payload = LingoDatabase.TryReadCache(databasePath, LingoCacheKind.Ocr, key);
+        }
+        catch
+        {
+            return false;
+        }
+
+        if (payload is null)
         {
             return false;
         }
 
         try
         {
-            byte[] bytes = File.ReadAllBytes(path);
-            OcrCacheFile? entry = JsonSerializer.Deserialize<OcrCacheFile>(bytes, JsonDefaults.Compact);
+            OcrCacheFile? entry = JsonSerializer.Deserialize<OcrCacheFile>(payload, JsonDefaults.Compact);
             if (entry is null ||
                 entry.Version != OcrCacheFormatVersion ||
                 !string.Equals(entry.Key, key, StringComparison.Ordinal) ||
@@ -925,12 +927,11 @@ public static class OcrService
             };
             return true;
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or
-                                       NotSupportedException or ArgumentException)
+        catch (Exception ex) when (ex is JsonException or NotSupportedException or ArgumentException)
         {
             try
             {
-                File.Delete(path);
+                LingoDatabase.DeleteCache(databasePath, LingoCacheKind.Ocr, key);
             }
             catch
             {
@@ -941,13 +942,10 @@ public static class OcrService
         }
     }
 
-    private static void TryWriteDiskCache(string directory, string key, OcrContent content, int maxFiles)
+    private static void TryWriteDiskCache(string databasePath, string key, OcrContent content, int maxFiles)
     {
-        string path = GetDiskCachePath(directory, key);
-        string tempPath = path + "." + Environment.ProcessId + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try
         {
-            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
             var entry = new OcrCacheFile
             {
                 Version = OcrCacheFormatVersion,
@@ -963,9 +961,8 @@ public static class OcrService
                 Language = content.Language,
                 Processing = content.Processing,
             };
-            byte[] bytes = JsonSerializer.SerializeToUtf8Bytes(entry, JsonDefaults.Compact);
-            File.WriteAllBytes(tempPath, bytes);
-            File.Move(tempPath, path, overwrite: true);
+            string payload = JsonSerializer.Serialize(entry, JsonDefaults.Compact);
+            LingoDatabase.WriteCache(databasePath, LingoCacheKind.Ocr, key, payload);
 
             bool limitChanged;
             lock (CacheLock)
@@ -987,7 +984,7 @@ public static class OcrService
                     {
                         try
                         {
-                            PruneDiskCache(directory, maxFiles);
+                            PruneDiskCache(databasePath, maxFiles);
                         }
                         finally
                         {
@@ -997,69 +994,19 @@ public static class OcrService
                 }
             }
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or
-                                       NotSupportedException or System.Security.SecurityException)
+        catch
         {
-            try
-            {
-                File.Delete(tempPath);
-            }
-            catch
-            {
-                // best effort
-            }
+            // best effort cache write
         }
     }
 
-    private static void PruneDiskCache(string directory, int maxFiles)
+    private static void PruneDiskCache(string databasePath, int maxFiles)
     {
         try
         {
-            if (!Directory.Exists(directory))
-            {
-                return;
-            }
-
-            int fileLimit = NormalizeOcrCacheMaxFiles(maxFiles);
-            var files = new List<FileInfo>();
-            foreach (DirectoryInfo shard in new DirectoryInfo(directory).EnumerateDirectories())
-            {
-                if (shard.Name.Length != 2 || !shard.Name.All(Uri.IsHexDigit))
-                {
-                    continue;
-                }
-
-                try
-                {
-                    files.AddRange(shard.EnumerateFiles("*.json"));
-                }
-                catch (IOException)
-                {
-                    // ignore a shard being modified concurrently
-                }
-            }
-
-            files.Sort((a, b) => b.LastWriteTimeUtc.CompareTo(a.LastWriteTimeUtc));
-            int kept = 0;
-            foreach (FileInfo file in files)
-            {
-                if (kept < fileLimit)
-                {
-                    kept++;
-                    continue;
-                }
-
-                try
-                {
-                    file.Delete();
-                }
-                catch
-                {
-                    // best effort
-                }
-            }
+            LingoDatabase.PruneCache(databasePath, LingoCacheKind.Ocr, NormalizeOcrCacheMaxFiles(maxFiles));
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
+        catch
         {
             // best effort cache cleanup
         }

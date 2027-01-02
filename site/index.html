@@ -3,12 +3,12 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="LinGo：面向 AI Agent 的 Windows 本地视觉 GUI 自动化工具，提供 CLI、MCP 服务与独立桌面 Agent，以统一 JSON 动作链连接屏幕感知与桌面操作。">
+  <meta name="description" content="LinGo：面向 AI Agent 的 Windows 本地视觉 GUI 自动化工具，提供常驻 MCP 服务与独立桌面 Agent，以统一 JSON 动作链连接屏幕感知与桌面操作。">
   <meta name="theme-color" content="#070b14">
-  <meta property="og:title" content="LinGo · 本地视觉 GUI 自动化 CLI、MCP 与桌面 Agent">
-  <meta property="og:description" content="面向 AI Agent 的 Windows 本地视觉 GUI 自动化工具，提供 CLI、常驻 MCP 服务与独立桌面 Agent，本地完成从看见到执行的闭环。">
+  <meta property="og:title" content="LinGo · 本地视觉 GUI 自动化 MCP 与桌面 Agent">
+  <meta property="og:description" content="面向 AI Agent 的 Windows 本地视觉 GUI 自动化工具，提供常驻 MCP 服务与独立桌面 Agent，本地完成从看见到执行的闭环。">
   <meta property="og:type" content="website">
-  <title>LinGo · 本地视觉 GUI 自动化 CLI、MCP 与桌面 Agent</title>
+  <title>LinGo · 本地视觉 GUI 自动化 MCP 与桌面 Agent</title>
   <link rel="icon" href="./favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="./styles.css">
   <script src="./app.js" defer></script>
@@ -53,8 +53,8 @@
             <span data-i18n="hero.eyebrow">Windows · 本地优先 · 为 AI Agent 而生</span>
           </p>
           <h1><span class="logo-lin">Lin</span><span class="logo-go">Go</span></h1>
-          <p class="hero-sub" data-i18n="hero.sub">面向 AI Agent 的 Windows 本地视觉 GUI 自动化 CLI、MCP 服务与独立桌面 Agent。</p>
-          <p class="hero-desc" data-i18n="hero.desc">既可命令行调用，也能作为常驻 MCP 服务接入 AI 客户端，或使用独立桌面 Agent 以自然语言和语音驱动桌面任务；把屏幕感知、界面理解与鼠标键盘操作收进同一条 JSON 动作链，在本地完成从看见到执行的闭环。</p>
+          <p class="hero-sub" data-i18n="hero.sub">面向 AI Agent 的 Windows 本地视觉 GUI 自动化 MCP 服务与独立桌面 Agent。</p>
+          <p class="hero-desc" data-i18n="hero.desc">既可以作为常驻 MCP 服务接入 AI 客户端，也可以使用独立桌面 Agent 以自然语言和语音驱动桌面任务；把屏幕感知、界面理解与鼠标键盘操作收进同一条 JSON 动作链，在本地完成从看见到执行的闭环。</p>
 
           <div class="hero-actions">
             <a class="btn btn-primary" href="https://github.com/linimbus/Lingo/releases/latest" target="_blank" rel="noopener">
@@ -72,7 +72,7 @@
             <li data-i18n="hero.badge1">完全本地运行</li>
             <li data-i18n="hero.badge2">无需云端 API</li>
             <li data-i18n="hero.badge3">统一 JSON 输入</li>
-            <li data-i18n="hero.badge4">CLI / MCP / Agent</li>
+            <li data-i18n="hero.badge4">MCP / Agent</li>
           </ul>
         </div>
 
@@ -87,8 +87,8 @@
             </div>
             <pre class="code-block"><code>{
   <span class="tok-key">"steps"</span><span class="tok-punct">:</span> [
-    <span class="tok-punct">{</span> <span class="tok-key">"action"</span><span class="tok-punct">:</span> <span class="tok-str">"screenshot"</span> <span class="tok-punct">},</span>
-    <span class="tok-punct">{</span> <span class="tok-key">"action"</span><span class="tok-punct">:</span> <span class="tok-str">"ocr"</span> <span class="tok-punct">},</span>
+    <span class="tok-punct">{</span> <span class="tok-key">"action"</span><span class="tok-punct">:</span> <span class="tok-str">"observe"</span> <span class="tok-punct">},</span>
+    <span class="tok-punct">{</span> <span class="tok-key">"action"</span><span class="tok-punct">:</span> <span class="tok-str">"find-text"</span> <span class="tok-punct">},</span>
     <span class="tok-punct">{</span> <span class="tok-key">"action"</span><span class="tok-punct">:</span> <span class="tok-str">"elements"</span> <span class="tok-punct">},</span>
     <span class="tok-punct">{</span> <span class="tok-key">"action"</span><span class="tok-punct">:</span> <span class="tok-str">"click"</span> <span class="tok-punct">}</span>
   ]
@@ -110,34 +110,15 @@
         <header class="section-head">
           <p class="section-kicker" data-i18n="strengths.kicker">项目特点</p>
           <h2 data-i18n="strengths.title">为真实桌面自动化而设计</h2>
-          <p data-i18n="strengths.lead">一个本地视觉与动作链内核，同时服务 CLI、MCP 与桌面 Agent，让 AI Agent 在 Windows 桌面上看得见、点得准、可验证。</p>
+          <p data-i18n="strengths.lead">一个本地视觉与动作链内核，通过 MCP 服务与桌面 Agent 服务 AI 自动化，让 AI Agent 在 Windows 桌面上看得见、点得准、可验证。</p>
         </header>
 
         <div class="modes-block">
           <div class="modes-head">
-            <p class="modes-kicker" data-i18n="modes.kicker">一个内核，三种使用方式</p>
-            <p class="modes-lead" data-i18n="modes.lead">CLI 面向脚本与自动化流水线，MCP 面向任意 AI 客户端，Agent 面向直接使用桌面界面；三者共享同一套本地视觉、JSON 动作链与 lingo-mcp 执行能力。</p>
+            <p class="modes-kicker" data-i18n="modes.kicker">一个内核，两种使用方式</p>
+            <p class="modes-lead" data-i18n="modes.lead">MCP 面向任意 AI 客户端，Agent 面向直接使用桌面界面；两者共享同一套本地视觉、JSON 动作链与 lingo-mcp 执行能力。</p>
           </div>
           <div class="mode-grid">
-            <article class="mode-card mode-card--cli">
-              <div class="mode-card-head">
-                <span class="mode-icon" aria-hidden="true">
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-                    <path d="m5 7 5 5-5 5M12 17h7"></path>
-                  </svg>
-                </span>
-                <div>
-                  <p class="mode-tag" data-i18n="modes.cli.tag">使用方式 01</p>
-                  <h3 data-i18n="modes.cli.title">CLI 命令行模式</h3>
-                </div>
-              </div>
-              <p class="mode-desc" data-i18n="modes.cli.desc">面向终端与脚本的轻量调用方式：传入单个 JSON 文件或从 stdin 读取动作链，执行后返回结构化 JSON。</p>
-              <ul class="mode-list">
-                <li data-i18n="modes.cli.point1">JSON 文件或 stdin 输入，一次调用串联多步动作</li>
-                <li data-i18n="modes.cli.point2">适合脚本、批量任务与自动化流水线</li>
-                <li data-i18n="modes.cli.point3">结果输出到标准输出，或通过 output 写入文件</li>
-              </ul>
-            </article>
             <article class="mode-card mode-card--mcp">
               <div class="mode-card-head">
                 <span class="mode-icon" aria-hidden="true">
@@ -148,14 +129,14 @@
                   </svg>
                 </span>
                 <div>
-                  <p class="mode-tag" data-i18n="modes.mcp.tag">使用方式 02</p>
+                  <p class="mode-tag" data-i18n="modes.mcp.tag">使用方式 01</p>
                   <h3 data-i18n="modes.mcp.title">MCP 服务模式</h3>
                 </div>
               </div>
-              <p class="mode-desc" data-i18n="modes.mcp.desc">面向 AI 客户端的常驻接入方式：通过 Streamable HTTP 暴露统一工具，CLI 与 Agent 都复用同一套动作链和结果结构。</p>
+              <p class="mode-desc" data-i18n="modes.mcp.desc">面向 AI 客户端的常驻接入方式：通过 Streamable HTTP 暴露统一工具，Agent 复用同一套动作链和结果结构。</p>
               <ul class="mode-list">
                 <li data-i18n="modes.mcp.point1">POST /mcp 提供 JSON-RPC 2.0 与 tools/call</li>
-                <li data-i18n="modes.mcp.point2">工具 lingo_run_chain 与 CLI 输入输出完全一致</li>
+                <li data-i18n="modes.mcp.point2">工具 lingo_run_chain 接收统一 JSON 动作链</li>
                 <li data-i18n="modes.mcp.point3">支持 Basic Token 认证、托盘运行、开机自启与自动更新</li>
               </ul>
             </article>
@@ -169,11 +150,11 @@
                   </svg>
                 </span>
                 <div>
-                  <p class="mode-tag" data-i18n="modes.agent.tag">使用方式 03</p>
+                  <p class="mode-tag" data-i18n="modes.agent.tag">使用方式 02</p>
                   <h3 data-i18n="modes.agent.title">Agent 桌面模式</h3>
                 </div>
               </div>
-              <p class="mode-desc" data-i18n="modes.agent.desc">独立 WPF 桌面应用：用自然语言和语音下达任务，由 LLM 规划并通过 lingo-mcp 调用与 CLI 相同的动作链。</p>
+              <p class="mode-desc" data-i18n="modes.agent.desc">独立 WPF 桌面应用：用自然语言和语音下达任务，由 LLM 规划并通过 lingo-mcp 调用统一动作链。</p>
               <ul class="mode-list">
                 <li data-i18n="modes.agent.point1">多 LLM / 多 MCP / 多会话，按会话选择模型与服务</li>
                 <li data-i18n="modes.agent.point2">Windows 系统语音、任务时间线、截图回放与人工接管</li>
@@ -246,8 +227,8 @@
                 <path d="m5 7 5 5-5 5M12 17h7"></path>
               </svg>
             </div>
-            <h3 data-i18n="feature.light.title">三种入口，同一内核</h3>
-            <p data-i18n="feature.light.desc">CLI、MCP 与 Agent 共用同一套本地视觉、JSON 动作链与 lingo-mcp 执行能力，按场景选择脚本调用、客户端接入或桌面直接操作。</p>
+            <h3 data-i18n="feature.light.title">两种入口，同一内核</h3>
+            <p data-i18n="feature.light.desc">MCP 与 Agent 共用同一套本地视觉、JSON 动作链与 lingo-mcp 执行能力，按场景选择 AI 客户端接入或桌面直接操作。</p>
           </article>
         </div>
       </div>
@@ -258,7 +239,7 @@
         <header class="section-head">
           <p class="section-kicker" data-i18n="workflow.kicker">工作方式</p>
           <h2 data-i18n="workflow.title">看见、理解、执行，一次完成</h2>
-          <p data-i18n="workflow.lead">无论是 CLI 的单次动作链、MCP 客户端的工具调用，还是 Agent 的自然语言任务，都走同一条“感知 → 理解 → 执行”路径。</p>
+          <p data-i18n="workflow.lead">无论是 MCP 客户端的工具调用，还是 Agent 的自然语言任务，都走同一条“感知 → 理解 → 执行”路径。</p>
         </header>
 
         <ol class="workflow-grid">
@@ -285,7 +266,7 @@
         <div class="chain-banner">
           <div class="chain-item">
             <span class="chain-title" data-i18n="chain.input">统一入口</span>
-            <span class="chain-sub" data-i18n="chain.inputSub">CLI · MCP · Agent</span>
+            <span class="chain-sub" data-i18n="chain.inputSub">MCP · Agent</span>
           </div>
           <span class="chain-arrow" aria-hidden="true">→</span>
           <div class="chain-item">
@@ -307,8 +288,8 @@
           <div class="mcp-main">
             <header class="section-head mcp-head">
               <p class="section-kicker" data-i18n="mcp.kicker">MCP 服务</p>
-              <h2 data-i18n="mcp.title">CLI、Agent 与 AI 客户端共用的本地执行服务</h2>
-              <p data-i18n="mcp.lead">lingo-mcp 把本地视觉与 GUI 自动化封装成常驻 Streamable HTTP 服务：CLI 可单次调用，Agent 与任意支持 MCP 的 AI 客户端通过同一个 lingo_run_chain 工具接入，输入输出完全一致。</p>
+              <h2 data-i18n="mcp.title">Agent 与 AI 客户端共用的本地执行服务</h2>
+              <p data-i18n="mcp.lead">lingo-mcp 把本地视觉与 GUI 自动化封装成常驻 Streamable HTTP 服务：Agent 与任意支持 MCP 的 AI 客户端通过同一个 lingo_run_chain 工具接入，共享同一套动作链与结果结构。</p>
             </header>
 
             <div class="mcp-features">
@@ -318,8 +299,8 @@
                     <path d="M8 6 3 12l5 6M16 6l5 6-5 6M13.5 4l-3 16"></path>
                   </svg>
                 </div>
-                <h3 data-i18n="mcp.f1.title">与 CLI / Agent 完全一致的 JSON</h3>
-                <p data-i18n="mcp.f1.desc">工具 lingo_run_chain 接收与 CLI 相同的动作链根对象，Agent 也通过该工具执行动作并返回相同的结果与步骤状态。</p>
+                <h3 data-i18n="mcp.f1.title">与 Agent 完全一致的 JSON</h3>
+                <p data-i18n="mcp.f1.desc">工具 lingo_run_chain 接收动作链根对象，Agent 通过该工具执行动作并获取结果与步骤状态。</p>
               </article>
 
               <article class="mcp-feature">
@@ -430,7 +411,7 @@
             <header class="section-head agent-head">
               <p class="section-kicker" data-i18n="agent.kicker">Agent 桌面端</p>
               <h2 data-i18n="agent.title">Agent：基于同一套 MCP 能力直接使用</h2>
-              <p data-i18n="agent.lead">LinGo Agent 是 LinGo 的桌面入口，而不是另一套引擎：它连接 lingo-mcp，复用与 CLI、MCP 相同的动作链和校验结果，并在此基础上提供模型规划、语音、会话、长期记忆与安全确认。</p>
+              <p data-i18n="agent.lead">LinGo Agent 是 LinGo 的桌面入口，而不是另一套引擎：它连接 lingo-mcp，复用与 MCP 相同的动作链和校验结果，并在此基础上提供模型规划、语音、会话、长期记忆与安全确认。</p>
             </header>
 
             <ul class="agent-points">
@@ -472,7 +453,7 @@
           <div class="download-copy">
             <p class="section-kicker" data-i18n="download.kicker">获取项目</p>
             <h2 data-i18n="download.title">选择适合你的使用方式</h2>
-            <p data-i18n="download.lead">前往 GitHub Releases 获取最新发布的 CLI、MCP 服务、Agent 桌面版与离线模型包。</p>
+            <p data-i18n="download.lead">前往 GitHub Releases 获取最新发布的 MCP 服务、Agent 桌面版与离线模型包。</p>
             <div class="download-actions">
               <a class="btn btn-primary" href="https://github.com/linimbus/Lingo/releases/latest" target="_blank" rel="noopener">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -488,21 +469,6 @@
           </div>
 
           <div class="download-cards">
-            <a class="download-card" href="https://github.com/linimbus/Lingo/releases/latest" target="_blank" rel="noopener">
-              <span class="download-card-icon" aria-hidden="true">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-                  <path d="M12 3v12"></path>
-                  <path d="m7 10 5 5 5-5"></path>
-                  <path d="M5 21h14"></path>
-                </svg>
-              </span>
-              <span class="download-card-body">
-                <strong data-i18n="download.cli.title">CLI 命令行版</strong>
-                <span data-i18n="download.cli.desc">命令行程序压缩包，解压即可使用</span>
-              </span>
-              <span class="download-card-arrow" aria-hidden="true">→</span>
-            </a>
-
             <a class="download-card" href="https://github.com/linimbus/Lingo/releases/latest" target="_blank" rel="noopener">
               <span class="download-card-icon" aria-hidden="true">
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
@@ -542,7 +508,7 @@
               </span>
               <span class="download-card-body">
                 <strong data-i18n="download.models.title">离线模型包</strong>
-                <span data-i18n="download.models.desc">图标与 UI 元素检测模型，与 CLI 或 MCP 搭配使用</span>
+                <span data-i18n="download.models.desc">图标与 UI 元素检测模型，与 MCP 服务搭配使用</span>
               </span>
               <span class="download-card-arrow" aria-hidden="true">→</span>
             </a>

@@ -5,7 +5,7 @@ using MessageBoxImage = System.Windows.MessageBoxImage;
 
 namespace LingoAgent;
 
-public partial class ActionChainProposalWindow : Wpf.Ui.Controls.FluentWindow
+public partial class ActionChainProposalWindow : Window
 {
     public ActionChainProposalWindow(LearnedChainCandidate candidate, bool willUpdateExisting)
     {

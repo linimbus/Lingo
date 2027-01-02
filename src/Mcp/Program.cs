@@ -8,6 +8,8 @@ internal static class Program
     [STAThread]
     public static int Main(string[] args)
     {
+        System.Windows.Media.RenderOptions.ProcessRenderMode =
+            System.Windows.Interop.RenderMode.SoftwareOnly;
         string? configPath = GetOption(args, "--config");
         string? dataDirOverride = GetOption(args, "--data-dir");
         bool headless = HasFlag(args, "--headless");
@@ -70,11 +72,15 @@ internal static class Program
 
     private static async Task RunHeadlessAsync(McpSettingsStore store, McpSettings settings)
     {
-        McpSettingsStore.ApplyCliSettings(settings);
+        McpSettingsStore.ApplySettings(settings);
         var bridge = new McpChainBridge(store, settings);
+        AppDbLog.Configure(() => McpSettingsStore.EffectiveDataDirectory(settings));
+        var tasks = new ScheduledTaskService(bridge, () => settings);
+        tasks.Start();
         await using var host = new McpServerHost(store, bridge);
         await host.StartAsync(settings).ConfigureAwait(false);
         McpLog.Info($"lingo-mcp {McpVersion.Current} headless 已启动：{host.Endpoint}");
+        AppDbLog.Info("system", "lingo-mcp " + McpVersion.Current + " headless 服务已启动：" + host.Endpoint);
 
         using var cts = new CancellationTokenSource();
         Console.CancelKeyPress += (_, e) =>
@@ -118,6 +124,14 @@ internal static class Program
         }
 
         await host.StopAsync().ConfigureAwait(false);
+        try
+        {
+            tasks.Dispose();
+        }
+        catch
+        {
+            // ignore scheduler teardown failures
+        }
         if (updateTask is not null)
         {
             try

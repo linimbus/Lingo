@@ -2,7 +2,7 @@ using System.Windows;
 
 namespace LingoAgent;
 
-public partial class ContextManagementWindow : Wpf.Ui.Controls.FluentWindow
+public partial class ContextManagementWindow : Window
 {
     public ContextManagementWindow(ContextUsageInfo usage, SessionRecord session)
     {

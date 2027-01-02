@@ -1,5 +1,5 @@
-# Black-box CLI contract and capability tests for lingo-cli.
-# Checks command-line validation, OCR, element detection, screenshot and JSON output contracts.
+# Black-box action-chain capability tests through lingo-mcp (headless HTTP endpoint).
+# Checks chain validation, OCR, element detection, screenshot removal and JSON output contracts.
 # Keep this file ASCII-only; Windows PowerShell 5.1 reads BOM-less scripts as ANSI.
 param(
     [string]$Exe = "",
@@ -16,12 +16,16 @@ if ([string]::IsNullOrWhiteSpace($env:LINGO_OCR_MODEL_DIR)) {
     $defaultOcrDir = Join-Path $repoRoot "models\ocr"
     if (Test-Path $defaultOcrDir) { $env:LINGO_OCR_MODEL_DIR = $defaultOcrDir }
 }
-$script:TempDir = Join-Path ([System.IO.Path]::GetTempPath()) ("lingo-cli-tests-" + [Guid]::NewGuid().ToString("N"))
+$script:TempDir = Join-Path ([System.IO.Path]::GetTempPath()) ("lingo-chain-tests-" + [Guid]::NewGuid().ToString("N"))
 $script:Passed = 0
 $script:Failed = 0
 $script:Skipped = 0
 $script:SkipRequested = $false
 $script:SkipReason = ""
+$script:Process = $null
+$script:BaseUrl = ""
+$script:Token = "lingo-chain-test-token-0123456789abcdef"
+$script:RpcId = 100
 
 function Write-Info([string]$Message) {
     Write-Host "[info] $Message"
@@ -36,79 +40,118 @@ function Quote-Arg([string]$Arg) {
     return '"' + $escaped + '"'
 }
 
-function Invoke-Cli {
-    param([string[]]$Arguments, [string]$StdinText = $null)
-    $psi = New-Object System.Diagnostics.ProcessStartInfo
-    $psi.FileName = $script:ExePath
-    $psi.Arguments = (($Arguments | ForEach-Object { Quote-Arg $_ }) -join ' ')
-    $psi.UseShellExecute = $false
-    $psi.RedirectStandardOutput = $true
-    $psi.RedirectStandardError = $true
-    $psi.RedirectStandardInput = $true
-    $psi.CreateNoWindow = $true
-    $psi.StandardOutputEncoding = New-Object System.Text.UTF8Encoding($false)
-    $psi.StandardErrorEncoding = New-Object System.Text.UTF8Encoding($false)
-
-    $proc = [System.Diagnostics.Process]::Start($psi)
-    $outTask = $proc.StandardOutput.ReadToEndAsync()
-    $errTask = $proc.StandardError.ReadToEndAsync()
-    if ($null -ne $StdinText) {
-        $proc.StandardInput.Write($StdinText)
+function Get-FreePort {
+    $listener = New-Object System.Net.Sockets.TcpListener([System.Net.IPAddress]::Loopback, 0)
+    $listener.Start()
+    try {
+        return ([System.Net.IPEndPoint]$listener.LocalEndpoint).Port
     }
-    $proc.StandardInput.Close()
-    if (-not $proc.WaitForExit(180000)) {
-        try { $proc.Kill() } catch { }
-        throw "CLI command timed out: $($Arguments -join ' ')"
-    }
-
-    return [pscustomobject]@{
-        ExitCode = $proc.ExitCode
-        Stdout   = $outTask.Result
-        Stderr   = $errTask.Result
+    finally {
+        $listener.Stop()
     }
 }
 
-function Get-CliJson {
-    param([string[]]$Arguments)
-    $res = Invoke-Cli -Arguments $Arguments
-    if ($res.ExitCode -ne 0) {
-        throw "Expected exit code 0 but got $($res.ExitCode) for [$($Arguments -join ' ')]. stderr=$($res.Stderr.Trim())"
+function Invoke-Http {
+    param(
+        [string]$Url,
+        [string]$Method = "GET",
+        [hashtable]$Headers = @{},
+        [string]$Body = ""
+    )
+    $request = [System.Net.HttpWebRequest]::Create($Url)
+    $request.Method = $Method
+    $request.Timeout = 180000
+    $request.ReadWriteTimeout = 180000
+    foreach ($key in $Headers.Keys) {
+        $request.Headers[$key] = [string]$Headers[$key]
     }
-    if ([string]::IsNullOrWhiteSpace($res.Stdout)) {
-        throw "Expected JSON on stdout for [$($Arguments -join ' ')]"
+    if ($Body.Length -gt 0) {
+        $request.ContentType = "application/json"
+        $bytes = [System.Text.Encoding]::UTF8.GetBytes($Body)
+        $request.ContentLength = $bytes.Length
+        $stream = $request.GetRequestStream()
+        try { $stream.Write($bytes, 0, $bytes.Length) } finally { $stream.Close() }
     }
+
+    $response = $null
     try {
-        return ($res.Stdout | ConvertFrom-Json)
+        $response = $request.GetResponse()
     }
-    catch {
-        throw "Invalid JSON output for [$($Arguments -join ' ')]: $($_.Exception.Message)"
+    catch [System.Net.WebException] {
+        $response = $_.Exception.Response
+        if ($null -eq $response) { throw }
     }
+
+    try {
+        $status = [int]$response.StatusCode
+        $reader = New-Object System.IO.StreamReader($response.GetResponseStream(), [System.Text.Encoding]::UTF8)
+        try { $text = $reader.ReadToEnd() } finally { $reader.Close() }
+        $json = $null
+        if (-not [string]::IsNullOrWhiteSpace($text)) {
+            try { $json = $text | ConvertFrom-Json } catch { }
+        }
+        return [pscustomobject]@{ Status = $status; Body = $text; Json = $json }
+    }
+    finally {
+        $response.Close()
+    }
+}
+
+function Invoke-ToolRaw {
+    param([string]$JsonText)
+    $script:RpcId++
+    $encoded = [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes("lingo:$($script:Token)"))
+    $body = '{"jsonrpc":"2.0","id":' + $script:RpcId + ',"method":"tools/call","params":{"name":"lingo_run_chain","arguments":' + $JsonText + '}}'
+    $rp = Invoke-Http -Url "$($script:BaseUrl)/mcp" -Method "POST" -Headers @{ Authorization = "Basic $encoded" } -Body $body
+    if ($rp.Status -ne 200 -or $null -eq $rp.Json -or $null -eq $rp.Json.result) {
+        $message = if ($null -ne $rp.Json -and $null -ne $rp.Json.error) { [string]$rp.Json.error.message } else { [string]$rp.Body }
+        return [pscustomobject]@{ ExitCode = 2; Stdout = ""; Stderr = $message }
+    }
+    $result = $rp.Json.result
+    $text = [string]$result.content[0].text
+    $exitCode = 0
+    if ($result.isError) {
+        $exitCode = 1
+        try {
+            $inner = $text | ConvertFrom-Json
+            if ($null -ne $inner.exitCode) { $exitCode = [int]$inner.exitCode }
+        }
+        catch { }
+    }
+    return [pscustomobject]@{ ExitCode = $exitCode; Stdout = $text; Stderr = "" }
 }
 
 function Invoke-Chain {
-    param($Chain, [switch]$ViaStdin)
+    param($Chain)
     $jsonText = $Chain | ConvertTo-Json -Depth 30 -Compress
-    if ($ViaStdin) {
-        return Invoke-Cli -Arguments @() -StdinText $jsonText
-    }
-    $path = Join-Path $script:TempDir ("chain-" + [Guid]::NewGuid().ToString("N") + ".json")
-    [System.IO.File]::WriteAllText($path, $jsonText, [System.Text.Encoding]::UTF8)
-    return Invoke-Cli -Arguments @($path)
+    return Invoke-ToolRaw -JsonText $jsonText
 }
 
 function Invoke-ChainText {
-    param([string]$JsonText, [switch]$ViaStdin)
-    if ($ViaStdin) {
-        return Invoke-Cli -Arguments @() -StdinText $JsonText
+    param([string]$JsonText)
+    return Invoke-ToolRaw -JsonText $JsonText
+}
+
+function Wait-Health {
+    param([int]$TimeoutMs = 15000)
+    $deadline = [DateTime]::UtcNow.AddMilliseconds($TimeoutMs)
+    while ([DateTime]::UtcNow -lt $deadline) {
+        if ($script:Process.HasExited) {
+            throw "lingo-mcp exited early with code $($script:Process.ExitCode)"
+        }
+        try {
+            $res = Invoke-Http -Url "$($script:BaseUrl)/health"
+            if ($res.Status -eq 200) { return $res }
+        }
+        catch { }
+        Start-Sleep -Milliseconds 200
     }
-    $path = Join-Path $script:TempDir ("chain-" + [Guid]::NewGuid().ToString("N") + ".json")
-    [System.IO.File]::WriteAllText($path, $JsonText, [System.Text.Encoding]::UTF8)
-    return Invoke-Cli -Arguments @($path)
+    throw "lingo-mcp health check timed out"
 }
 
 function Get-ChainJson {
-    param($Chain, [switch]$ViaStdin)
-    $res = Invoke-Chain -Chain $Chain -ViaStdin:$ViaStdin
+    param($Chain)
+    $res = Invoke-Chain -Chain $Chain
     if ($res.ExitCode -ne 0) {
         throw "Expected exit code 0 but got $($res.ExitCode). stderr=$($res.Stderr.Trim()) stdout=$($res.Stdout.Trim())"
     }
@@ -265,6 +308,9 @@ function Normalize-Text([string]$Text) {
 }
 
 function Test-OcrLanguageAvailable([string]$LanguageTag) {
+    if (-not $script:OcrModelAvailable) {
+        return $false
+    }
     if ([string]::IsNullOrWhiteSpace($LanguageTag) -or $LanguageTag -ieq "auto") {
         return $true
     }
@@ -353,27 +399,27 @@ function Run-Test {
     }
 }
 
-function Resolve-CliExe {
+function Resolve-McpExe {
     if (-not [string]::IsNullOrWhiteSpace($Exe)) {
-        if (-not (Test-Path $Exe)) { throw "Specified CLI executable does not exist: $Exe" }
+        if (-not (Test-Path $Exe)) { throw "Specified MCP executable does not exist: $Exe" }
         return (Resolve-Path $Exe).Path
     }
 
     $candidates = @(
-        (Join-Path $repoRoot "src\bin\Debug\net10.0-windows10.0.19041.0\lingo-cli.exe"),
-        (Join-Path $repoRoot "src\bin\Release\net10.0-windows10.0.19041.0\win-x64\lingo-cli.exe"),
-        (Join-Path $repoRoot "src\bin\Release\net10.0-windows10.0.19041.0\lingo-cli.exe")
+        (Join-Path $repoRoot "src\Mcp\bin\Debug\net10.0-windows10.0.19041.0\lingo-mcp.exe"),
+        (Join-Path $repoRoot "src\Mcp\bin\Release\net10.0-windows10.0.19041.0\win-x64\lingo-mcp.exe"),
+        (Join-Path $repoRoot "src\Mcp\bin\Release\net10.0-windows10.0.19041.0\lingo-mcp.exe")
     )
     foreach ($candidate in $candidates) {
         if (Test-Path $candidate) { return (Resolve-Path $candidate).Path }
     }
 
-    Write-Info "lingo-cli.exe not found; building Debug..."
-    $project = Join-Path $repoRoot "src\Lingo.csproj"
+    Write-Info "lingo-mcp.exe not found; building Debug..."
+    $project = Join-Path $repoRoot "src\Mcp\Lingo.Mcp.csproj"
     & dotnet build $project -c Debug --nologo
     if ($LASTEXITCODE -ne 0) { throw "dotnet build failed with exit code $LASTEXITCODE" }
-    $built = Join-Path $repoRoot "src\bin\Debug\net10.0-windows10.0.19041.0\lingo-cli.exe"
-    if (-not (Test-Path $built)) { throw "CLI executable not found after build: $built" }
+    $built = $candidates[0]
+    if (-not (Test-Path $built)) { throw "MCP executable not found after build: $built" }
     return (Resolve-Path $built).Path
 }
 
@@ -412,7 +458,7 @@ function New-FixtureImages {
         $font = New-Object System.Drawing.Font("Arial", 64, ([System.Drawing.FontStyle]::Bold), ([System.Drawing.GraphicsUnit]::Pixel))
         $brush = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::Black)
         try {
-            $graphics.DrawString("LINGO CLI", $font, $brush, 60, 60)
+            $graphics.DrawString("LINGO TEST", $font, $brush, 60, 60)
             $graphics.DrawString("OCR TEST 12345", $font, $brush, 60, 190)
         }
         finally {
@@ -473,15 +519,47 @@ function New-FixtureImages {
 try {
     New-Item -ItemType Directory -Path $script:TempDir -Force | Out-Null
 
-    $script:ExePath = Resolve-CliExe
+    $script:ExePath = Resolve-McpExe
     $script:ModelPath = Resolve-ModelPath
-    Write-Info "CLI executable: $($script:ExePath)"
+    Write-Info "MCP executable: $($script:ExePath)"
     if ($script:ModelPath) {
         Write-Info "Icon model: $($script:ModelPath)"
     }
     else {
         Write-Info "Icon model not found; element/live-element positive tests will be skipped."
     }
+
+    $script:BaseUrl = "http://127.0.0.1:$(Get-FreePort)"
+    $configPath = Join-Path $script:TempDir "mcp.json"
+    $dataDir = Join-Path $script:TempDir "data"
+    $config = [ordered]@{
+        bindAddress = "127.0.0.1"
+        port = ([Uri]$script:BaseUrl).Port
+        authEnabled = $true
+        authUsername = "lingo"
+        authToken = $script:Token
+        dataDirectory = $dataDir
+        ocrCacheEnabled = $true
+        elementCacheEnabled = $true
+        ocrModelTier = "small"
+        ocrModelDirectory = ""
+        elementModelPath = ""
+        inferenceBackend = "auto"
+        inferenceCacheIdleMinutes = 60
+        autoStart = $false
+        autoUpdate = $false
+        startServerOnLaunch = $true
+        minimizeToTray = $true
+    }
+    [System.IO.File]::WriteAllText($configPath, ($config | ConvertTo-Json -Depth 10), [System.Text.Encoding]::UTF8)
+
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = $script:ExePath
+    $psi.Arguments = "--headless --config $(Quote-Arg $configPath)"
+    $psi.UseShellExecute = $false
+    $psi.CreateNoWindow = $true
+    $script:Process = [System.Diagnostics.Process]::Start($psi)
+    [void](Wait-Health)
 
     $fixtures = New-FixtureImages
     $ocrImage = $fixtures.OcrImage
@@ -492,6 +570,7 @@ try {
         steps = @(@{ action = "info" })
     }
 
+    $script:OcrModelAvailable = [bool]$script:InfoJson.ocrModelAvailable
     $ocrLanguages = @($script:InfoJson.ocrLanguages)
     $script:OcrLanguages = $ocrLanguages
     $script:OcrLanguage = $null
@@ -501,87 +580,21 @@ try {
     elseif ($ocrLanguages.Count -gt 0) {
         $script:OcrLanguage = [string]$ocrLanguages[0]
     }
+    if ($script:OcrLanguage -and -not $script:OcrModelAvailable) {
+        $script:OcrLanguage = $null
+    }
     if ($script:OcrLanguage) {
         Write-Info "OCR language for tests: $($script:OcrLanguage)"
     }
     else {
-        Write-Info "No OCR language installed; OCR positive tests will be skipped."
+        Write-Info "OCR model unavailable; OCR positive tests will be skipped."
     }
 
     # ---------------------------------------------------------------------
-    # CLI contract and input validation
+    # Action-chain contract and input validation
     # ---------------------------------------------------------------------
-
-    Run-Test "help_describes_unified_json_interface" {
-        $res = Invoke-Cli -Arguments @("--help")
-        Assert-ExitCode $res 0 "--help"
-        Assert-True ($res.Stdout -match "steps") "--help missing steps"
-        Assert-True ($res.Stdout -match "analyze") "--help missing analyze action"
-        Assert-True ($res.Stdout -notmatch "screenshot") "--help still mentions removed screenshot action"
-        Assert-True ($res.Stdout -match "ocr") "--help missing ocr action"
-        Assert-True ($res.Stdout -match "elements") "--help missing elements action"
-        Assert-True ($res.Stdout -match "info") "--help missing info action"
-        Assert-True ($res.Stdout -notmatch "lingo-cli analyze") "--help still documents analyze subcommand"
-        Assert-True ($res.Stdout -notmatch "--window-process") "--help still documents old CLI options"
-    }
-
-    Run-Test "version_output" {
-        $res = Invoke-Cli -Arguments @("--version")
-        Assert-ExitCode $res 0 "--version"
-        Assert-True ($res.Stdout.Trim() -match '^lingo-cli \d+\.\d+\.\d+') "Unexpected version output: $($res.Stdout.Trim())"
-    }
-
-    Run-Test "single_json_input_only" {
-        $cases = @(
-            @("--json", "{}"),
-            @("--dry-run"),
-            @("--file", "actions.json"),
-            @("gui", "actions.json"),
-            @("analyze", $ocrImage),
-            @("screenshot", "--ocr"),
-            @("info", "--compact")
-        )
-        foreach ($case in $cases) {
-            $res = Invoke-Cli -Arguments $case
-            Assert-ExitCode $res 2 ($case -join " ")
-            Assert-True (-not [string]::IsNullOrWhiteSpace($res.Stderr)) "Expected stderr for $($case -join ' ')"
-        }
-    }
-
-    Run-Test "json_file_and_stdin_input" {
-        $chain = @{
-            compact = $true
-            dryRun = $true
-            steps = @(@{ action = "cursor" })
-        }
-        $fileRes = Invoke-Chain -Chain $chain
-        Assert-ExitCode $fileRes 0 "json file input"
-        $fileJson = $fileRes.Stdout | ConvertFrom-Json
-        Assert-Equal $fileJson.ok $true "json file ok"
-        Assert-Equal $fileJson.dryRun $true "json file dryRun"
-
-        $stdinRes = Invoke-Chain -Chain $chain -ViaStdin
-        Assert-ExitCode $stdinRes 0 "stdin input"
-        $stdinJson = $stdinRes.Stdout | ConvertFrom-Json
-        Assert-Equal $stdinJson.ok $true "stdin ok"
-        Assert-Equal $stdinJson.dryRun $true "stdin dryRun"
-    }
 
     Run-Test "json_input_validation" {
-        $missingFile = Invoke-Cli -Arguments @((Join-Path $script:TempDir "missing-chain.json"))
-        Assert-ExitCode $missingFile 1 "missing JSON file"
-
-        $invalidPath = Join-Path $script:TempDir "chain-invalid.json"
-        [System.IO.File]::WriteAllText($invalidPath, "{ not valid json", [System.Text.Encoding]::UTF8)
-        $invalid = Invoke-Cli -Arguments @($invalidPath)
-        Assert-ExitCode $invalid 2 "invalid JSON"
-
-        $emptyStdin = Invoke-Cli -Arguments @() -StdinText ""
-        Assert-ExitCode $emptyStdin 2 "empty stdin"
-
-        $notObject = Invoke-ChainText -JsonText '[]'
-        Assert-ExitCode $notObject 2 "non-object root"
-
         $missingSteps = Invoke-ChainText -JsonText '{"dryRun":true}'
         Assert-ExitCode $missingSteps 2 "missing steps"
 
@@ -783,7 +796,7 @@ try {
 
     Run-Test "gui_visual_actions_ocr" {
         if ($SkipScreenshot) { Skip "screenshot tests skipped"; return }
-        if (-not $script:OcrLanguage) { Skip "no OCR language installed"; return }
+        if (-not $script:OcrLanguage) { Skip "no OCR model or language available"; return }
         $region = @{ x = 0; y = 0; width = 200; height = 120 }
         $chain = @{
             compact = $true
@@ -873,7 +886,7 @@ try {
     # ---------------------------------------------------------------------
 
     Run-Test "ocr_basic_image" {
-        if (-not $script:OcrLanguage) { Skip "no OCR language installed"; return }
+        if (-not $script:OcrLanguage) { Skip "no OCR model or language available"; return }
         $json = Get-ActionJson -Chain @{
             compact = $true
             steps = @(@{ action = "ocr"; image = $ocrImage; language = $script:OcrLanguage; noCache = $true })
@@ -892,7 +905,7 @@ try {
     }
 
     Run-Test "ocr_region_absolute_coordinates" {
-        if (-not $script:OcrLanguage) { Skip "no OCR language installed"; return }
+        if (-not $script:OcrLanguage) { Skip "no OCR model or language available"; return }
         $json = Get-ActionJson -Chain @{
             compact = $true
             steps = @(@{ action = "ocr"; image = $ocrImage; language = $script:OcrLanguage; region = "40,40,900,300"; noCache = $true })
@@ -910,27 +923,23 @@ try {
         }
     }
 
-    Run-Test "ocr_output_file_and_compact" {
-        if (-not $script:OcrLanguage) { Skip "no OCR language installed"; return }
-        $outputPath = Join-Path $script:TempDir "ocr-output.json"
+    Run-Test "ocr_compact_output" {
+        if (-not $script:OcrLanguage) { Skip "no OCR model or language available"; return }
         $res = Invoke-Chain -Chain @{
             compact = $true
-            output = $outputPath
             steps = @(@{ action = "ocr"; image = $ocrImage; language = $script:OcrLanguage; noCache = $true })
         }
-        Assert-ExitCode $res 0 "ocr output"
-        Assert-True ([string]::IsNullOrWhiteSpace($res.Stdout)) "ocr output should not write JSON to stdout"
-        Assert-True (Test-Path $outputPath) "ocr output file was not created"
-        $raw = [System.IO.File]::ReadAllText($outputPath, [System.Text.Encoding]::UTF8)
-        Assert-True (-not [string]::IsNullOrWhiteSpace($raw)) "ocr output file is empty"
-        $json = $raw | ConvertFrom-Json
+        Assert-ExitCode $res 0 "ocr compact output"
+        Assert-True (-not [string]::IsNullOrWhiteSpace($res.Stdout)) "ocr compact output is empty"
+        Assert-True ($res.Stdout -notmatch "`n") "compact output should be single-line JSON"
+        $json = $res.Stdout | ConvertFrom-Json
         $step = Get-StepJson -Json $json
-        Assert-OcrShape $step 1000 420 "ocr_output_file"
-        Assert-True ($step.text -match "LINGO") "ocr output file text should contain LINGO"
+        Assert-OcrShape $step 1000 420 "ocr_compact_output"
+        Assert-True ($step.text -match "LINGO") "ocr compact text should contain LINGO"
     }
 
     Run-Test "ocr_disk_cache_hit" {
-        if (-not $script:OcrLanguage) { Skip "no OCR language installed"; return }
+        if (-not $script:OcrLanguage) { Skip "no OCR model or language available"; return }
         $cacheDir = Join-Path $script:TempDir "ocr-cache"
         $chain = @{
             compact = $true
@@ -942,10 +951,11 @@ try {
         Assert-Equal $first.cacheHit $false "first OCR run should miss cache"
         Assert-Equal $second.cacheHit $true "second OCR run should hit cache"
         Assert-Equal $second.text $first.text "cached OCR text should match"
+        Assert-True (Test-Path (Join-Path $cacheDir "lingo.db")) "OCR cache should be stored in SQLite"
     }
 
     Run-Test "ocr_model_tiers_small_mobile_server" {
-        if (-not $script:OcrLanguage) { Skip "no OCR language installed"; return }
+        if (-not $script:OcrLanguage) { Skip "no OCR model or language available"; return }
         $tiers = @(
             @{ Tier = "small"; Version = "PP-OCRv6"; Det = "PP-OCRv6_det_small.onnx"; Rec = "PP-OCRv6_rec_small.onnx" },
             @{ Tier = "mobile"; Version = "PP-OCRv5"; Det = "ch_PP-OCRv5_det_mobile.onnx"; Rec = "ch_PP-OCRv5_rec_mobile.onnx" },
@@ -998,7 +1008,7 @@ try {
 
     Run-Test "analyze_default_returns_ocr_and_elements" {
         if (-not $script:ModelPath) { Skip "icon_detect_v3.onnx not available"; return }
-        if (-not $script:OcrLanguage) { Skip "no OCR language installed"; return }
+        if (-not $script:OcrLanguage) { Skip "no OCR model or language available"; return }
         $json = Get-ActionJson -Chain @{
             compact = $true
             steps = @(@{ action = "analyze"; image = $ocrImage; language = $script:OcrLanguage; model = $script:ModelPath; backend = "cpu"; inputSize = 320; noCache = $true })
@@ -1035,7 +1045,7 @@ try {
 
     Run-Test "root_defaults_apply_to_steps" {
         if (-not $script:ModelPath) { Skip "icon_detect_v3.onnx not available"; return }
-        if (-not $script:OcrLanguage) { Skip "no OCR language installed"; return }
+        if (-not $script:OcrLanguage) { Skip "no OCR model or language available"; return }
         $chain = @{
             compact = $true
             language = $script:OcrLanguage
@@ -1065,7 +1075,7 @@ try {
 
     Run-Test "live_region_ocr" {
         if ($SkipScreenshot) { Skip "live screen tests skipped"; return }
-        if (-not $script:OcrLanguage) { Skip "no OCR language installed"; return }
+        if (-not $script:OcrLanguage) { Skip "no OCR model or language available"; return }
         $json = Get-ActionJson -Chain @{
             compact = $true
             steps = @(@{ action = "analyze"; ocr = $true; region = @{ x = 0; y = 0; width = 320; height = 240 }; language = $script:OcrLanguage; noCache = $true })
@@ -1079,7 +1089,7 @@ try {
 
     Run-Test "live_all_screens_ocr" {
         if ($SkipScreenshot) { Skip "live screen tests skipped"; return }
-        if (-not $script:OcrLanguage) { Skip "no OCR language installed"; return }
+        if (-not $script:OcrLanguage) { Skip "no OCR model or language available"; return }
         $json = Get-ActionJson -Chain @{
             compact = $true
             steps = @(@{ action = "analyze"; screen = "all"; region = @{ x = 0; y = 0; width = 160; height = 120 }; ocr = $true; language = $script:OcrLanguage; noCache = $true })
@@ -1090,7 +1100,7 @@ try {
 
     Run-Test "live_fullscreen_ocr" {
         if ($SkipScreenshot) { Skip "live screen tests skipped"; return }
-        if (-not $script:OcrLanguage) { Skip "no OCR language installed"; return }
+        if (-not $script:OcrLanguage) { Skip "no OCR model or language available"; return }
         $json = Get-ActionJson -Chain @{
             compact = $true
             steps = @(@{ action = "analyze"; fullscreen = $true; ocr = $true; language = $script:OcrLanguage; noCache = $true })
@@ -1122,7 +1132,7 @@ try {
     Run-Test "live_default_returns_ocr_and_elements" {
         if ($SkipScreenshot) { Skip "live screen tests skipped"; return }
         if (-not $script:ModelPath) { Skip "icon_detect_v3.onnx not available"; return }
-        if (-not $script:OcrLanguage) { Skip "no OCR language installed"; return }
+        if (-not $script:OcrLanguage) { Skip "no OCR model or language available"; return }
         $json = Get-ActionJson -Chain @{
             compact = $true
             steps = @(@{ action = "analyze"; region = @{ x = 0; y = 0; width = 160; height = 120 }; language = $script:OcrLanguage; model = $script:ModelPath; backend = "cpu"; inputSize = 320; noCache = $true })
@@ -1206,6 +1216,12 @@ try {
     }
 }
 finally {
+    if ($null -ne $script:Process) {
+        try {
+            if (-not $script:Process.HasExited) { $script:Process.Kill() }
+        }
+        catch { }
+    }
     if (-not $KeepTemp -and (Test-Path $script:TempDir)) {
         try { Remove-Item -Recurse -Force $script:TempDir } catch { }
     }

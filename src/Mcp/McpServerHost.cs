@@ -4,7 +4,6 @@ using System.IO;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
-using LingoCli;
 using LingoControl.App;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
@@ -21,6 +20,7 @@ public sealed class McpServerHost : IAsyncDisposable
 
     private readonly McpSettingsStore _store;
     private readonly McpChainBridge _bridge;
+    private readonly OperationRecorder _recorder;
     private WebApplication? _app;
     private McpSettings? _activeSettings;
 
@@ -28,7 +28,10 @@ public sealed class McpServerHost : IAsyncDisposable
     {
         _store = store;
         _bridge = bridge;
+        _recorder = new OperationRecorder(store);
     }
+
+    public OperationRecorder Recorder => _recorder;
 
     public bool IsRunning => _app is not null;
 
@@ -58,6 +61,7 @@ public sealed class McpServerHost : IAsyncDisposable
         }
 
         _bridge.UpdateSettings(settings);
+        _recorder.UpdateSettings(settings);
 
         var builder = WebApplication.CreateSlimBuilder();
         builder.Logging.ClearProviders();
@@ -105,6 +109,7 @@ public sealed class McpServerHost : IAsyncDisposable
         _app = null;
         if (app is null)
         {
+            await _recorder.ShutdownAsync().ConfigureAwait(false);
             return;
         }
 
@@ -122,6 +127,7 @@ public sealed class McpServerHost : IAsyncDisposable
             await app.DisposeAsync().ConfigureAwait(false);
         }
 
+        await _recorder.ShutdownAsync().ConfigureAwait(false);
         McpLog.Info("服务已停止。");
     }
 
@@ -337,8 +343,13 @@ public sealed class McpServerHost : IAsyncDisposable
             },
             ["instructions"] =
                 "lingo-mcp runs Windows local visual GUI automation action chains. " +
-                "Call lingo_run_chain with the same JSON object accepted by lingo-cli (steps is required). " +
-                "The tool returns the same UTF-8 JSON chain result as lingo-cli, including step status, OCR/element coordinates and errors.",
+                "Call lingo_run_chain with a Lingo JSON action chain object (steps is required). " +
+                "The tool returns a UTF-8 JSON chain result including step status, OCR/element coordinates and errors. " +
+                "Action chains that include name/description metadata can be stored with lingo_chain_save " +
+                "(returns a unique chainId persisted in the local SQLite database) and queried with lingo_chain_list. " +
+                "Operation recording is started/stopped locally from the lingo-mcp settings window (tray app), " +
+                "not through MCP tools; agents can only query existing records with lingo_record_list " +
+                "and lingo_record_get.",
         };
     }
 
@@ -351,20 +362,116 @@ public sealed class McpServerHost : IAsyncDisposable
             schemaObject.Remove("$id");
         }
 
-        var tool = new JsonObject
+        var chainTool = new JsonObject
         {
             ["name"] = "lingo_run_chain",
             ["description"] =
-                "Run a lingo-cli unified JSON action chain on this Windows desktop. " +
-                "Arguments are exactly the same object accepted by lingo-cli (steps is required; " +
+                "Run a Lingo JSON action chain on this Windows desktop. " +
+                "Arguments are the action chain object itself (steps is required; " +
                 "root fields include dryRun, compact, dataDir, language, model, backend, timeoutMs and more). " +
-                "Returns the same JSON result as lingo-cli stdout.",
+                "Returns the JSON chain result with per-step status, OCR/element data and errors.",
             ["inputSchema"] = schema,
         };
 
         return new JsonObject
         {
-            ["tools"] = new JsonArray(tool),
+            ["tools"] = new JsonArray(
+                chainTool,
+                BuildChainSaveTool(),
+                BuildChainListTool(),
+                BuildRecordListTool(),
+                BuildRecordGetTool()),
+        };
+    }
+
+    private static JsonObject BuildChainSaveTool()
+    {
+        return new JsonObject
+        {
+            ["name"] = "lingo_chain_save",
+            ["description"] =
+                "Save an action chain into the local MCP action chain library (SQLite). " +
+                "Arguments are the action chain JSON object itself (steps is required) and it may include " +
+                "optional name/description metadata fields describing the chain. Returns a unique chainId " +
+                "that identifies the stored chain. Provide an existing chainId to overwrite that stored " +
+                "chain with the new JSON while keeping the same id; a missing chainId fails with not_found.",
+            ["inputSchema"] = JsonNode.Parse("""
+                {
+                  "type": "object",
+                  "required": ["steps"],
+                  "properties": {
+                    "chainId": { "type": "string", "description": "Optional existing chain id; when found, the stored chain is overwritten (same id returned with overwritten=true)." },
+                    "name": { "type": "string", "maxLength": 200, "description": "Optional chain name; defaults to a timestamp-based name." },
+                    "description": { "type": "string", "maxLength": 2000, "description": "Optional human-readable description of what the chain does." },
+                    "steps": { "type": "array", "minItems": 1, "maxItems": 1000, "description": "Action chain steps (same schema as lingo_run_chain)." }
+                  },
+                  "additionalProperties": true
+                }
+                """)!,
+        };
+    }
+
+    private static JsonObject BuildChainListTool()
+    {
+        return new JsonObject
+        {
+            ["name"] = "lingo_chain_list",
+            ["description"] =
+                "List the action chains currently stored in the MCP action chain library (SQLite), newest first, " +
+                "with their unique ids, names, descriptions and step counts.",
+            ["inputSchema"] = JsonNode.Parse("""
+                {
+                  "type": "object",
+                  "properties": {
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 100, "default": 20 },
+                    "offset": { "type": "integer", "minimum": 0, "default": 0 }
+                  },
+                  "additionalProperties": false
+                }
+                """)!,
+        };
+    }
+
+    private static JsonObject BuildRecordListTool()
+    {
+        return new JsonObject
+        {
+            ["name"] = "lingo_record_list",
+            ["description"] =
+                "List operation recording sessions stored in the local SQLite database, newest first, " +
+                "with status, counts and summary (typed text, windows, key regions/errors).",
+            ["inputSchema"] = JsonNode.Parse("""
+                {
+                  "type": "object",
+                  "properties": {
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 100, "default": 20 },
+                    "offset": { "type": "integer", "minimum": 0, "default": 0 }
+                  },
+                  "additionalProperties": false
+                }
+                """)!,
+        };
+    }
+
+    private static JsonObject BuildRecordGetTool()
+    {
+        return new JsonObject
+        {
+            ["name"] = "lingo_record_get",
+            ["description"] =
+                "Get one structured operation record (default: latest completed record). The record contains " +
+                "the timeline of actions, key regions with OCR lines/elements, target element for each action, " +
+                "screenshots metadata and analysis summary. Set includeEvents=true to also return raw input events.",
+            ["inputSchema"] = JsonNode.Parse("""
+                {
+                  "type": "object",
+                  "properties": {
+                    "id": { "type": "string", "description": "Recording session id; omit for the latest completed record." },
+                    "includeEvents": { "type": "boolean", "default": false, "description": "Include raw mouse/keyboard events." }
+                  },
+                  "additionalProperties": false
+                }
+                """)!,
         };
     }
 
@@ -379,48 +486,373 @@ public sealed class McpServerHost : IAsyncDisposable
                        nameElement.ValueKind == JsonValueKind.String
             ? nameElement.GetString()
             : null;
-        if (!string.Equals(name, "lingo_run_chain", StringComparison.Ordinal))
+        if (string.IsNullOrWhiteSpace(name))
         {
-            throw new JsonRpcException(-32602, $"Unknown tool: {name ?? "(missing)"}");
+            throw new JsonRpcException(-32602, "Invalid params: missing tool name.");
         }
 
-        if (!parameters.TryGetProperty("arguments", out JsonElement arguments) ||
-            arguments.ValueKind != JsonValueKind.Object)
+        JsonElement arguments = default;
+        bool hasArguments = parameters.TryGetProperty("arguments", out arguments) &&
+                            arguments.ValueKind != JsonValueKind.Null &&
+                            arguments.ValueKind != JsonValueKind.Undefined;
+        if (hasArguments && arguments.ValueKind != JsonValueKind.Object)
         {
-            throw new JsonRpcException(-32602, "Invalid params: arguments must be a JSON object matching the lingo-cli action chain schema.");
+            throw new JsonRpcException(-32602, "Invalid params: arguments must be a JSON object.");
         }
 
-        ChainJsonResult result = await _bridge.RunAsync(arguments.GetRawText(), cancellationToken).ConfigureAwait(false);
-        JsonNode? structured = null;
+        if (string.Equals(name, "lingo_run_chain", StringComparison.Ordinal))
+        {
+            if (!hasArguments)
+            {
+                throw new JsonRpcException(
+                    -32602, "Invalid params: arguments must be a JSON object matching the Lingo action chain schema.");
+            }
+
+            ChainJsonResult result = await _bridge.RunAsync(arguments.GetRawText(), cancellationToken).ConfigureAwait(false);
+            JsonNode? structured = null;
+            try
+            {
+                structured = JsonNode.Parse(result.Json);
+            }
+            catch
+            {
+                // Defensive: result.Json is always produced by System.Text.Json.
+            }
+
+            var content = new JsonArray
+            {
+                new JsonObject
+                {
+                    ["type"] = "text",
+                    ["text"] = result.Json,
+                },
+            };
+
+            var toolResult = new JsonObject
+            {
+                ["content"] = content,
+                ["isError"] = !result.Ok,
+            };
+            if (structured is JsonObject structuredObject)
+            {
+                toolResult["structuredContent"] = structuredObject;
+            }
+
+            return toolResult;
+        }
+
+        return name switch
+        {
+            "lingo_chain_save" => HandleChainSave(arguments),
+            "lingo_chain_list" => HandleChainList(arguments),
+            "lingo_record_list" => HandleRecordList(arguments),
+            "lingo_record_get" => HandleRecordGet(arguments),
+            _ => throw new JsonRpcException(-32602, $"Unknown tool: {name}"),
+        };
+    }
+
+    private JsonObject HandleChainSave(JsonElement args)
+    {
         try
         {
-            structured = JsonNode.Parse(result.Json);
-        }
-        catch
-        {
-            // Defensive: result.Json is always produced by System.Text.Json.
-        }
-
-        var content = new JsonArray
-        {
-            new JsonObject
+            if (args.ValueKind != JsonValueKind.Object)
             {
-                ["type"] = "text",
-                ["text"] = result.Json,
-            },
-        };
+                throw new ArgumentException("lingo_chain_save 的参数就是动作链 JSON 根对象，必须是一个 JSON 对象。");
+            }
 
-        var toolResult = new JsonObject
+            if (!args.TryGetProperty("steps", out JsonElement steps) || steps.ValueKind != JsonValueKind.Array)
+            {
+                throw new ArgumentException("动作链缺少 steps 数组。");
+            }
+
+            int stepCount = steps.GetArrayLength();
+            if (stepCount < 1 || stepCount > 1000)
+            {
+                throw new ArgumentException("steps 必须包含 1 到 1000 个步骤。");
+            }
+
+            string? name = GetOptionalString(args, "name")?.Trim();
+            string? description = GetOptionalString(args, "description")?.Trim();
+            if (name is { Length: > 200 })
+            {
+                throw new ArgumentException("name 长度不能超过 200 个字符。");
+            }
+
+            if (description is { Length: > 2000 })
+            {
+                throw new ArgumentException("description 长度不能超过 2000 个字符。");
+            }
+
+            name = string.IsNullOrWhiteSpace(name)
+                ? "动作链 " + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss", System.Globalization.CultureInfo.InvariantCulture)
+                : name;
+            description ??= string.Empty;
+
+            string? chainId = GetOptionalString(args, "chainId")?.Trim();
+            var storage = SnapshotStorage();
+            if (!string.IsNullOrWhiteSpace(chainId) &&
+                ActionChainStore.GetChain(storage.DatabasePath, chainId) is null)
+            {
+                throw new RecordingException("not_found", "指定的 chainId 不存在，无法覆盖：" + chainId);
+            }
+
+            JsonObject chainNode = JsonNode.Parse(args.GetRawText()) as JsonObject
+                ?? throw new ArgumentException("动作链 JSON 必须是对象。");
+            chainNode["name"] = name;
+            chainNode["description"] = description;
+            string chainJson = chainNode.ToJsonString(JsonDefaults.Compact);
+
+            bool overwritten = false;
+            ActionChainRow row;
+            if (string.IsNullOrWhiteSpace(chainId))
+            {
+                row = ActionChainStore.SaveChain(
+                    storage.DatabasePath, chainJson, name, description, stepCount);
+                McpLog.Info($"已保存动作链：{row.Id}（{row.Name}）");
+            }
+            else
+            {
+                if (!ActionChainStore.UpdateChain(
+                        storage.DatabasePath, chainId, chainJson, name, description, stepCount))
+                {
+                    throw new RecordingException("not_found", "指定的 chainId 不存在，无法覆盖：" + chainId);
+                }
+
+                row = ActionChainStore.GetChain(storage.DatabasePath, chainId)!;
+                overwritten = true;
+                McpLog.Info($"已覆盖动作链：{row.Id}（{row.Name}）");
+                AppDbLog.Info("chain", "动作链已覆盖更新：" + row.Id + "（" + row.Name + "）");
+            }
+
+            var payload = new JsonObject
+            {
+                ["ok"] = true,
+                ["chainId"] = row.Id,
+                ["name"] = row.Name,
+                ["description"] = row.Description,
+                ["stepCount"] = row.StepCount,
+                ["createdAt"] = row.CreatedAt,
+                ["updatedAt"] = row.UpdatedAt,
+            };
+            if (overwritten)
+            {
+                payload["overwritten"] = true;
+            }
+
+            return BuildToolResult(payload, isError: false);
+        }
+        catch (RecordingException ex)
         {
-            ["content"] = content,
-            ["isError"] = !result.Ok,
+            return BuildToolResult(ErrorPayload(ex.Code, ex.Message), isError: true);
+        }
+        catch (ArgumentException ex)
+        {
+            return BuildToolResult(ErrorPayload("invalid_arguments", ex.Message), isError: true);
+        }
+        catch (JsonException ex)
+        {
+            return BuildToolResult(ErrorPayload("invalid_arguments", "动作链 JSON 解析失败：" + ex.Message), isError: true);
+        }
+        catch (Exception ex)
+        {
+            McpLog.Error("保存动作链失败：" + ex);
+            return BuildToolResult(ErrorPayload("internal_error", ex.Message), isError: true);
+        }
+    }
+
+    private JsonObject HandleChainList(JsonElement args)
+    {
+        try
+        {
+            int limit = GetOptionalInt(args, "limit") ?? 20;
+            int offset = GetOptionalInt(args, "offset") ?? 0;
+            if (limit < 1 || limit > 100)
+            {
+                throw new ArgumentException("limit 必须在 1 到 100 之间。");
+            }
+
+            if (offset < 0)
+            {
+                throw new ArgumentException("offset 不能小于 0。");
+            }
+
+            var storage = SnapshotStorage();
+            (int total, List<ActionChainRow> rows) = ActionChainStore.ListChains(storage.DatabasePath, limit, offset);
+            var chains = new JsonArray();
+            foreach (ActionChainRow row in rows)
+            {
+                chains.Add(new JsonObject
+                {
+                    ["chainId"] = row.Id,
+                    ["name"] = row.Name,
+                    ["description"] = row.Description,
+                    ["stepCount"] = row.StepCount,
+                    ["createdAt"] = row.CreatedAt,
+                    ["updatedAt"] = row.UpdatedAt,
+                });
+            }
+
+            return BuildToolResult(new JsonObject
+            {
+                ["ok"] = true,
+                ["total"] = total,
+                ["limit"] = Math.Clamp(limit, 1, 100),
+                ["offset"] = Math.Max(0, offset),
+                ["chains"] = chains,
+            }, isError: false);
+        }
+        catch (ArgumentException ex)
+        {
+            return BuildToolResult(ErrorPayload("invalid_arguments", ex.Message), isError: true);
+        }
+        catch (Exception ex)
+        {
+            McpLog.Error("查询动作链列表失败：" + ex);
+            return BuildToolResult(ErrorPayload("internal_error", ex.Message), isError: true);
+        }
+    }
+
+    private (McpSettings Settings, string DataDirectory, string DatabasePath) SnapshotStorage()
+    {
+        McpSettings settings = _activeSettings?.Clone() ?? new McpSettings();
+        string dataDirectory = McpSettingsStore.EffectiveDataDirectory(settings);
+        return (settings, dataDirectory, LingoDatabase.GetDatabasePath(dataDirectory));
+    }
+
+    private JsonObject HandleRecordList(JsonElement args)
+    {
+        try
+        {
+            int limit = GetOptionalInt(args, "limit") ?? 20;
+            int offset = GetOptionalInt(args, "offset") ?? 0;
+            if (limit < 1 || limit > 100)
+            {
+                throw new ArgumentException("limit 必须在 1 到 100 之间。");
+            }
+
+            if (offset < 0)
+            {
+                throw new ArgumentException("offset 不能小于 0。");
+            }
+
+            return BuildToolResult(_recorder.ListRecords(limit, offset), isError: false);
+        }
+        catch (ArgumentException ex)
+        {
+            return BuildToolResult(ErrorPayload("invalid_arguments", ex.Message), isError: true);
+        }
+        catch (Exception ex)
+        {
+            McpLog.Error("查询操作记录列表失败：" + ex);
+            return BuildToolResult(ErrorPayload("internal_error", ex.Message), isError: true);
+        }
+    }
+
+    private JsonObject HandleRecordGet(JsonElement args)
+    {
+        try
+        {
+            string? id = GetOptionalString(args, "id");
+            bool includeEvents = GetOptionalBool(args, "includeEvents") ?? false;
+            return BuildToolResult(_recorder.GetRecord(id, includeEvents), isError: false);
+        }
+        catch (RecordingException ex)
+        {
+            return BuildToolResult(ErrorPayload(ex.Code, ex.Message), isError: true);
+        }
+        catch (ArgumentException ex)
+        {
+            return BuildToolResult(ErrorPayload("invalid_arguments", ex.Message), isError: true);
+        }
+        catch (Exception ex)
+        {
+            McpLog.Error("读取操作记录失败：" + ex);
+            return BuildToolResult(ErrorPayload("internal_error", ex.Message), isError: true);
+        }
+    }
+
+    private static JsonObject BuildToolResult(JsonObject payload, bool isError)
+    {
+        return new JsonObject
+        {
+            ["content"] = new JsonArray
+            {
+                new JsonObject
+                {
+                    ["type"] = "text",
+                    ["text"] = payload.ToJsonString(JsonDefaults.Compact),
+                },
+            },
+            ["isError"] = isError,
+            ["structuredContent"] = payload.DeepClone(),
         };
-        if (structured is JsonObject structuredObject)
+    }
+
+    private static JsonObject ErrorPayload(string code, string message)
+    {
+        return new JsonObject
         {
-            toolResult["structuredContent"] = structuredObject;
+            ["ok"] = false,
+            ["error"] = code,
+            ["message"] = message,
+        };
+    }
+
+    private static bool TryGetArgument(JsonElement args, string name, out JsonElement value)
+    {
+        if (args.ValueKind == JsonValueKind.Object && args.TryGetProperty(name, out value) &&
+            value.ValueKind != JsonValueKind.Null && value.ValueKind != JsonValueKind.Undefined)
+        {
+            return true;
         }
 
-        return toolResult;
+        value = default;
+        return false;
+    }
+
+    private static string? GetOptionalString(JsonElement args, string name)
+    {
+        if (!TryGetArgument(args, name, out JsonElement value))
+        {
+            return null;
+        }
+
+        if (value.ValueKind != JsonValueKind.String)
+        {
+            throw new ArgumentException($"参数 {name} 必须是字符串。");
+        }
+
+        return value.GetString();
+    }
+
+    private static int? GetOptionalInt(JsonElement args, string name)
+    {
+        if (!TryGetArgument(args, name, out JsonElement value))
+        {
+            return null;
+        }
+
+        if (value.ValueKind != JsonValueKind.Number || !value.TryGetInt32(out int result))
+        {
+            throw new ArgumentException($"参数 {name} 必须是整数。");
+        }
+
+        return result;
+    }
+
+    private static bool? GetOptionalBool(JsonElement args, string name)
+    {
+        if (!TryGetArgument(args, name, out JsonElement value))
+        {
+            return null;
+        }
+
+        if (value.ValueKind is JsonValueKind.True or JsonValueKind.False)
+        {
+            return value.GetBoolean();
+        }
+
+        throw new ArgumentException($"参数 {name} 必须是布尔值。");
     }
 
     private static JsonObject BuildResult(JsonNode? id, JsonObject result)

@@ -2,7 +2,7 @@ using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.Globalization;
-using System.Reflection;
+using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
@@ -10,13 +10,13 @@ using System.Text.Json.Nodes;
 using LingoControl.App;
 using LingoControl.Core;
 
-namespace LingoCli;
+namespace LingoMcp;
 
-public static partial class Program
+public static partial class ActionChainRuntime
 {
-    private sealed class CliUsageException : Exception
+    private sealed class ChainUsageException : Exception
     {
-        public CliUsageException(string message) : base(message)
+        public ChainUsageException(string message) : base(message)
         {
         }
     }
@@ -32,136 +32,6 @@ public static partial class Program
         int OffsetY,
         byte[] Bgra,
         ScreenshotInfo? Screenshot);
-
-    public static async Task<int> Main(string[] args)
-    {
-        Console.OutputEncoding = new UTF8Encoding(false);
-        try
-        {
-            if (args.Length == 1 && IsHelp(args[0]))
-            {
-                PrintHelp();
-                return 0;
-            }
-
-            if (args.Length == 1 && IsVersion(args[0]))
-            {
-                Console.WriteLine($"lingo-cli {CliVersion()}");
-                return 0;
-            }
-
-            if (args.Length > 1)
-            {
-                throw new CliUsageException("只接受单个 JSON 文件路径，或通过标准输入传入 JSON；不再支持子命令和命令行选项。");
-            }
-
-            string jsonText;
-            if (args.Length == 1)
-            {
-                string argument = args[0];
-                if (argument.StartsWith("-", StringComparison.Ordinal) && argument != "-")
-                {
-                    throw new CliUsageException($"未知参数：{argument}");
-                }
-
-                if (argument == "-")
-                {
-                    jsonText = Console.In.ReadToEnd();
-                }
-                else
-                {
-                    string fullPath;
-                    try
-                    {
-                        fullPath = Path.GetFullPath(argument.Trim().Trim('"'));
-                    }
-                    catch (Exception ex) when (ex is ArgumentException or NotSupportedException or
-                                                   PathTooLongException or System.Security.SecurityException)
-                    {
-                        throw new CliUsageException($"JSON 文件路径无效：{ex.Message}");
-                    }
-
-                    if (!File.Exists(fullPath))
-                    {
-                        throw new FileNotFoundException($"JSON 文件不存在：{fullPath}", fullPath);
-                    }
-
-                    jsonText = File.ReadAllText(fullPath, Encoding.UTF8);
-                }
-            }
-            else
-            {
-                jsonText = Console.In.ReadToEnd();
-            }
-
-            if (string.IsNullOrWhiteSpace(jsonText))
-            {
-                throw new CliUsageException("JSON 输入不能为空。");
-            }
-
-            return await RunChainAsync(jsonText).ConfigureAwait(false);
-        }
-        catch (CliUsageException ex)
-        {
-            Console.Error.WriteLine("error: " + ex.Message);
-            Console.Error.WriteLine("运行 'lingo-cli --help' 查看用法。");
-            return 2;
-        }
-        catch (Exception ex) when (ex is OcrException or ElementDetectionException or LingoException)
-        {
-            Console.Error.WriteLine("error: " + ex.Message);
-            return 1;
-        }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or FileNotFoundException or
-                                       DirectoryNotFoundException or ArgumentException or ExternalException)
-        {
-            Console.Error.WriteLine("error: " + ex.Message);
-            return 1;
-        }
-        catch (Exception ex)
-        {
-            Console.Error.WriteLine("error: " + ex.Message);
-            return 1;
-        }
-    }
-
-    private static bool IsHelp(string value)
-    {
-        return value is "--help" or "-h";
-    }
-
-    private static bool IsVersion(string value)
-    {
-        return value is "--version" or "-V";
-    }
-
-    private static string CliVersion()
-    {
-        try
-        {
-            Assembly assembly = typeof(Program).Assembly;
-            string? informational = assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion;
-            if (!string.IsNullOrWhiteSpace(informational))
-            {
-                int plus = informational.IndexOf('+');
-                return (plus > 0 ? informational[..plus] : informational).Trim();
-            }
-
-            Version? version = assembly.GetName().Version;
-            if (version is not null)
-            {
-                return version.Revision > 0
-                    ? $"{version.Major}.{version.Minor}.{version.Build}.{version.Revision}"
-                    : $"{version.Major}.{version.Minor}.{version.Build}";
-            }
-        }
-        catch
-        {
-            // fall through
-        }
-
-        return "0.0.0";
-    }
 
     private static string? ResolveLanguage(string? optionValue, AppSettings settings)
     {
@@ -190,60 +60,15 @@ public static partial class Program
             !int.TryParse(parts[3], NumberStyles.Integer, CultureInfo.InvariantCulture, out int height) ||
             x < 0 || y < 0 || width <= 0 || height <= 0)
         {
-            throw new CliUsageException("region 需要 4 个非负整数（x,y,width,height），且 width/height 必须大于 0。");
+            throw new ChainUsageException("region 需要 4 个非负整数（x,y,width,height），且 width/height 必须大于 0。");
         }
 
         return new ImageRegion(x, y, width, height);
     }
 
-    private static readonly object SettingsCacheSync = new();
-    private static string _settingsCachePath = string.Empty;
-    private static DateTime _settingsCacheWriteUtc = DateTime.MinValue;
-    private static AppSettings? _settingsCache;
-
     private static AppSettings LoadSettings()
     {
-        string settingsPath = AppPaths.SettingsFile;
-        DateTime writeUtc = DateTime.MinValue;
-        try
-        {
-            if (File.Exists(settingsPath))
-            {
-                writeUtc = File.GetLastWriteTimeUtc(settingsPath);
-            }
-        }
-        catch
-        {
-            writeUtc = DateTime.MinValue;
-        }
-
-        lock (SettingsCacheSync)
-        {
-            if (_settingsCache is not null &&
-                string.Equals(_settingsCachePath, settingsPath, StringComparison.OrdinalIgnoreCase) &&
-                _settingsCacheWriteUtc == writeUtc)
-            {
-                return _settingsCache.Clone();
-            }
-        }
-
-        AppSettings settings = new();
-        try
-        {
-            if (File.Exists(settingsPath))
-            {
-                AppSettings? loaded = JsonSerializer.Deserialize<AppSettings>(
-                    File.ReadAllText(settingsPath, Encoding.UTF8), JsonDefaults.Options);
-                if (loaded is not null)
-                {
-                    settings = loaded;
-                }
-            }
-        }
-        catch
-        {
-            // Invalid or unreadable settings: use defaults.
-        }
+        AppSettings settings = AppSettingsStore.Load();
 
         settings.ElementDetectionBackend = (settings.ElementDetectionBackend ?? "auto").Trim().ToLowerInvariant() switch
         {
@@ -268,13 +93,6 @@ public static partial class Program
             settings.OcrDefaultLanguage = string.Empty;
         }
 
-        lock (SettingsCacheSync)
-        {
-            _settingsCachePath = settingsPath;
-            _settingsCacheWriteUtc = writeUtc;
-            _settingsCache = settings.Clone();
-        }
-
         return settings;
     }
 
@@ -291,13 +109,13 @@ public static partial class Program
         int fullHeight = source.Height;
         if (fullWidth <= 0 || fullHeight <= 0)
         {
-            throw new CliUsageException("图片尺寸无效。");
+            throw new ChainUsageException("图片尺寸无效。");
         }
 
         double pixels = (double)fullWidth * fullHeight;
         if (pixels > 200_000_000)
         {
-            throw new CliUsageException($"图片尺寸过大（{fullWidth}×{fullHeight}），最大支持 2 亿像素。");
+            throw new ChainUsageException($"图片尺寸过大（{fullWidth}×{fullHeight}），最大支持 2 亿像素。");
         }
 
         int offsetX = 0;
@@ -308,7 +126,7 @@ public static partial class Program
         {
             if ((long)r.X + r.Width > fullWidth || (long)r.Y + r.Height > fullHeight)
             {
-                throw new CliUsageException(
+                throw new ChainUsageException(
                     $"区域 ({r.X},{r.Y},{r.Width},{r.Height}) 超出图片范围（{fullWidth}×{fullHeight}）。");
             }
 
@@ -385,7 +203,7 @@ public static partial class Program
         {
             if ((long)r.X + r.Width > fullWidth || (long)r.Y + r.Height > fullHeight)
             {
-                throw new CliUsageException(
+                throw new ChainUsageException(
                     $"区域 ({r.X},{r.Y},{r.Width},{r.Height}) 超出画面范围（{fullWidth}×{fullHeight}）。");
             }
 
@@ -432,29 +250,5 @@ public static partial class Program
             CapturedAt = DateTime.Now,
             Screenshot = image.Screenshot,
         };
-    }
-
-    private static void WriteJsonNode(JsonNode node, bool compact, string? outputPath)
-    {
-        string json = node.ToJsonString(compact ? JsonDefaults.Compact : JsonDefaults.Options);
-        WriteOutput(json, outputPath);
-    }
-
-    private static void WriteOutput(string json, string? outputPath)
-    {
-        if (string.IsNullOrWhiteSpace(outputPath))
-        {
-            Console.WriteLine(json);
-            return;
-        }
-
-        string fullPath = Path.GetFullPath(outputPath.Trim().Trim('"'));
-        string? directory = Path.GetDirectoryName(fullPath);
-        if (!string.IsNullOrEmpty(directory))
-        {
-            Directory.CreateDirectory(directory);
-        }
-
-        File.WriteAllText(fullPath, json + Environment.NewLine, new UTF8Encoding(false));
     }
 }

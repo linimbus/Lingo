@@ -4,7 +4,7 @@ using System.Windows.Media.Imaging;
 
 namespace LingoAgent;
 
-public partial class ReplayWindow : Wpf.Ui.Controls.FluentWindow
+public partial class ReplayWindow : Window
 {
     private readonly SessionRecord _session;
 
@@ -13,7 +13,6 @@ public partial class ReplayWindow : Wpf.Ui.Controls.FluentWindow
         _session = session;
         InitializeComponent();
         Title = "会话回放 - " + session.Title;
-        WindowTitleBar.Title = "会话回放 - " + session.Title;
         Loaded += (_, _) =>
         {
             var items = new List<string>();

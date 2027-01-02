@@ -3,14 +3,13 @@
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
     <TargetFramework>net10.0-windows10.0.19041.0</TargetFramework>
-    <UseWindowsForms>true</UseWindowsForms>
     <UseWPF>true</UseWPF>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <LangVersion>latest</LangVersion>
     <AssemblyName>lingo-mcp</AssemblyName>
     <RootNamespace>LingoMcp</RootNamespace>
-    <Version>1.7.0</Version>
+    <Version>1.7.2</Version>
     <Product>Lingo MCP</Product>
     <AssemblyTitle>Lingo MCP</AssemblyTitle>
     <Company>LingoControl</Company>
@@ -19,23 +18,30 @@
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <GenerateDocumentationFile>false</GenerateDocumentationFile>
     <DebugType>embedded</DebugType>
-    <NoWarn>$(NoWarn);WFO1000;WFO0003</NoWarn>
   </PropertyGroup>
 
   <ItemGroup>
+    <Using Include="System.IO" />
+  </ItemGroup>
+
+  <ItemGroup>
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
-    <PackageReference Include="WPF-UI" Version="4.3.0" />
-    <ProjectReference Include="..\Lingo.csproj" />
+    <!-- SQLite storage for settings, MCP configuration and recognition caches. -->
+    <PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.0" />
+    <!-- ONNX Runtime for icon/UI element detection. Default is the DirectML build, which
+         still includes the CPU execution provider and falls back to CPU automatically.
+         Build/publish with -p:UseDirectML=false for a CPU-only native runtime package. -->
+    <PackageReference Include="Microsoft.ML.OnnxRuntime" Version="1.24.4" Condition="'$(UseDirectML)' == 'false'" />
+    <PackageReference Include="Microsoft.ML.OnnxRuntime.DirectML" Version="1.24.4" Condition="'$(UseDirectML)' != 'false'" />
   </ItemGroup>
 
   <ItemGroup>
     <EmbeddedResource Include="..\..\docs\gui-chain.schema.json" LogicalName="LingoMcp.action-chain.schema.json" />
+    <!-- Tray icons are loaded at runtime through manifest resources so single-file publish needs no loose .ico next to the exe. -->
+    <EmbeddedResource Include="Assets\app.ico" LogicalName="LingoMcp.app.ico" />
+    <EmbeddedResource Include="Assets\app-update.ico" LogicalName="LingoMcp.app-update.ico" />
     <Resource Include="Assets\app.ico" />
     <Resource Include="Assets\app.png" />
-    <None Include="Assets\app.ico" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" Link="app.ico" />
-    <None Include="Assets\app.png" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" Link="app.png" />
-    <None Include="Assets\app-update.ico" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" Link="app-update.ico" />
-    <None Include="Assets\app-update.png" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" Link="app-update.png" />
   </ItemGroup>
 
 </Project>

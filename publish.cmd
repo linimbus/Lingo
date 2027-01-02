@@ -1,7 +1,7 @@
 @echo off
 setlocal EnableExtensions
-rem One-click build and publish: produces the CLI, MCP, Agent and model zips under publish\
-rem Usage: publish.cmd [scripts\publish-cli.ps1 options...]
+rem One-click build and publish: produces the MCP, Agent and model zips under publish\
+rem Usage: publish.cmd [scripts\publish.ps1 options...]
 rem   --no-pause   do not wait for a key press at the end
 rem   --pause      always wait for a key press at the end
 rem Set PUBLISH_NO_PAUSE=1 to skip the final pause (CI / automation).
@@ -40,7 +40,7 @@ if errorlevel 1 (
     goto finish
 )
 
-powershell -NoProfile -ExecutionPolicy Bypass -File "%SCRIPT_DIR%scripts\publish-cli.ps1" %PS_ARGS%
+powershell -NoProfile -ExecutionPolicy Bypass -File "%SCRIPT_DIR%scripts\publish.ps1" %PS_ARGS%
 set "CODE=%ERRORLEVEL%"
 goto finish
 

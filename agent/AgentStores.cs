@@ -252,6 +252,8 @@ public sealed class ConfigStore
         config.MaxRetriesPerAction = Math.Clamp(config.MaxRetriesPerAction, 0, 10);
         config.ArtifactRetentionDays = Math.Clamp(config.ArtifactRetentionDays, 1, 3650);
         config.VoiceLanguage = (config.VoiceLanguage ?? string.Empty).Trim();
+        string proxy = (config.Proxy ?? string.Empty).Trim();
+        config.Proxy = ProxyConfig.TryNormalize(proxy, out string normalizedProxy, out _) ? normalizedProxy : string.Empty;
 
         foreach (LlmProfile profile in config.LlmProfiles)
         {
@@ -333,13 +335,15 @@ public sealed class ConfigStore
             Username = "lingo",
         };
 
-        // Best-effort import of the current machine's lingo-mcp.json settings.
+        // Best-effort import of the current machine's lingo-mcp settings (SQLite database first,
+        // then the legacy mcp.json file).
         try
         {
-            string mcpConfigPath = Path.Combine(
+            string controlDir = Path.Combine(
                 Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
-                "LingoControl", "mcp.json");
-            var imported = TryImportMcpConfig(mcpConfigPath);
+                "LingoControl");
+            var imported = TryImportMcpDatabase(Path.Combine(controlDir, "lingo.db"))
+                ?? TryImportMcpConfig(Path.Combine(controlDir, "mcp.json"));
             if (imported is not null)
             {
                 mcp = imported;
@@ -355,6 +359,34 @@ public sealed class ConfigStore
         return config;
     }
 
+    private static McpServerProfile? TryImportMcpDatabase(string databasePath)
+    {
+        if (!File.Exists(databasePath))
+        {
+            return null;
+        }
+
+        try
+        {
+            using var connection = new SqliteConnection(new SqliteConnectionStringBuilder
+            {
+                DataSource = databasePath,
+                Mode = SqliteOpenMode.ReadOnly,
+                Pooling = false,
+                DefaultTimeout = 2,
+            }.ToString());
+            connection.Open();
+            using SqliteCommand command = connection.CreateCommand();
+            command.CommandText = "SELECT json FROM mcp_config WHERE id = 1";
+            string? json = command.ExecuteScalar() as string;
+            return string.IsNullOrWhiteSpace(json) ? null : ParseMcpConfig(json);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
     private static McpServerProfile? TryImportMcpConfig(string path)
     {
         if (!File.Exists(path))
@@ -362,7 +394,12 @@ public sealed class ConfigStore
             return null;
         }
 
-        using JsonDocument doc = JsonDocument.Parse(File.ReadAllText(path, Encoding.UTF8));
+        return ParseMcpConfig(File.ReadAllText(path, Encoding.UTF8));
+    }
+
+    private static McpServerProfile? ParseMcpConfig(string json)
+    {
+        using JsonDocument doc = JsonDocument.Parse(json);
         JsonElement root = doc.RootElement;
         string bind = ReadString(root, "bindAddress") ?? "127.0.0.1";
         int port = root.TryGetProperty("port", out JsonElement portEl) && portEl.TryGetInt32(out int parsed)

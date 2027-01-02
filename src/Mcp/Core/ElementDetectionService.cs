@@ -396,6 +396,21 @@ public sealed class ElementDetectionService : IDisposable
         return Path.GetFullPath(configured);
     }
 
+    /// <summary>
+    /// Resolves the SQLite database used for element/OCR caches. The default cache root shares the
+    /// data-directory database; an explicit cache root gets its own lingo.db inside that folder.
+    /// </summary>
+    public static string ResolveElementCacheDatabasePath(AppSettings settings)
+    {
+        string directory = ResolveElementCacheDirectory(settings);
+        if (string.Equals(directory, DefaultElementCacheDirectory, StringComparison.OrdinalIgnoreCase))
+        {
+            return AppPaths.DatabaseFile;
+        }
+
+        return LingoDatabase.GetDatabasePath(directory);
+    }
+
     public static string ResolveModelPath(string? configuredPath)
     {
         string modelName = "icon_detect_v3.onnx";
@@ -540,13 +555,13 @@ public sealed class ElementDetectionService : IDisposable
             return (memoryHit, true);
         }
 
-        string? cacheDirectory = null;
+        string? cacheDatabase = null;
         string? diskKey = null;
         if (cacheEnabled)
         {
             try
             {
-                cacheDirectory = ResolveElementCacheDirectory(settings);
+                cacheDatabase = ResolveElementCacheDatabasePath(settings);
                 string pixelHash = ComputeFramePixelHash(frame);
                 string contentTypeKey = string.Join(
                     "|", "v" + CacheFormatVersion, "content", pixelHash, geometry, modelStamp, parameters);
@@ -558,7 +573,7 @@ public sealed class ElementDetectionService : IDisposable
                     return (contentMemoryHit, true);
                 }
 
-                if (TryReadDiskCache(cacheDirectory, diskKey, frame, out ElementContent diskHit))
+                if (TryReadDiskCache(cacheDatabase, diskKey, frame, out ElementContent diskHit))
                 {
                     RememberMemory(diskKey, diskHit);
                     RememberMemory(frameKey, diskHit);
@@ -568,8 +583,8 @@ public sealed class ElementDetectionService : IDisposable
             catch (Exception ex) when (ex is not OperationCanceledException and not ElementDetectionException)
             {
                 // Cache resolution or hashing is an optimization; a bad path must never break detection.
-                LogDiskCacheWarning($"元素缓存目录不可用，本次跳过缓存：{ex.Message}");
-                cacheDirectory = null;
+                LogDiskCacheWarning($"元素缓存不可用，本次跳过缓存：{ex.Message}");
+                cacheDatabase = null;
                 diskKey = null;
             }
         }
@@ -595,11 +610,11 @@ public sealed class ElementDetectionService : IDisposable
         if (cacheEnabled)
         {
             RememberMemory(frameKey, content);
-            if (cacheDirectory is not null && diskKey is not null)
+            if (cacheDatabase is not null && diskKey is not null)
             {
                 RememberMemory(diskKey, content);
                 TryWriteDiskCache(
-                    cacheDirectory,
+                    cacheDatabase,
                     diskKey,
                     content,
                     NormalizeElementCacheMaxFiles(settings.ElementCacheMaxFiles));
@@ -692,26 +707,29 @@ public sealed class ElementDetectionService : IDisposable
         return Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(value))).ToLowerInvariant();
     }
 
-    private static string GetDiskCachePath(string directory, string key)
-    {
-        string shard = key.Length >= 2 ? key[..2] : "00";
-        return Path.Combine(directory, shard, key + ".json");
-    }
-
     private bool TryReadDiskCache(
-        string directory, string key, FrameSnapshot frame, out ElementContent content)
+        string databasePath, string key, FrameSnapshot frame, out ElementContent content)
     {
         content = null!;
-        string path = GetDiskCachePath(directory, key);
-        if (!File.Exists(path))
+        string? payload;
+        try
+        {
+            payload = LingoDatabase.TryReadCache(databasePath, LingoCacheKind.Element, key);
+        }
+        catch (Exception ex)
+        {
+            LogDiskCacheWarning($"读取元素缓存失败（忽略该缓存项）：{ex.Message}");
+            return false;
+        }
+
+        if (payload is null)
         {
             return false;
         }
 
         try
         {
-            byte[] bytes = File.ReadAllBytes(path);
-            ElementCacheFile? entry = JsonSerializer.Deserialize<ElementCacheFile>(bytes, JsonDefaults.Compact);
+            ElementCacheFile? entry = JsonSerializer.Deserialize<ElementCacheFile>(payload, JsonDefaults.Compact);
             if (entry is null ||
                 entry.Version != CacheFormatVersion ||
                 !string.Equals(entry.Key, key, StringComparison.Ordinal) ||
@@ -741,13 +759,12 @@ public sealed class ElementDetectionService : IDisposable
             };
             return true;
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or
-                                       NotSupportedException or ArgumentException)
+        catch (Exception ex) when (ex is JsonException or NotSupportedException or ArgumentException)
         {
-            LogDiskCacheWarning($"读取元素缓存失败（忽略该缓存项）：{ex.Message}");
+            LogDiskCacheWarning($"解析元素缓存失败（忽略该缓存项）：{ex.Message}");
             try
             {
-                File.Delete(path);
+                LingoDatabase.DeleteCache(databasePath, LingoCacheKind.Element, key);
             }
             catch
             {
@@ -759,13 +776,10 @@ public sealed class ElementDetectionService : IDisposable
     }
 
     private void TryWriteDiskCache(
-        string directory, string key, ElementContent content, int maxFiles)
+        string databasePath, string key, ElementContent content, int maxFiles)
     {
-        string path = GetDiskCachePath(directory, key);
-        string tempPath = path + "." + Environment.ProcessId + "." + Guid.NewGuid().ToString("N") + ".tmp";
         try
         {
-            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
             var entry = new ElementCacheFile
             {
                 Version = CacheFormatVersion,
@@ -779,9 +793,8 @@ public sealed class ElementDetectionService : IDisposable
                 Elements = content.Elements,
                 Processing = content.Processing,
             };
-            byte[] bytes = JsonSerializer.SerializeToUtf8Bytes(entry, JsonDefaults.Compact);
-            File.WriteAllBytes(tempPath, bytes);
-            File.Move(tempPath, path, overwrite: true);
+            string payload = JsonSerializer.Serialize(entry, JsonDefaults.Compact);
+            LingoDatabase.WriteCache(databasePath, LingoCacheKind.Element, key, payload);
 
             bool limitChanged;
             lock (_sync)
@@ -803,7 +816,7 @@ public sealed class ElementDetectionService : IDisposable
                     {
                         try
                         {
-                            PruneDiskCache(directory, maxFiles);
+                            PruneDiskCache(databasePath, maxFiles);
                         }
                         finally
                         {
@@ -813,72 +826,19 @@ public sealed class ElementDetectionService : IDisposable
                 }
             }
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or
-                                       NotSupportedException or System.Security.SecurityException)
+        catch (Exception ex)
         {
             LogDiskCacheWarning($"写入元素缓存失败（不影响检测结果）：{ex.Message}");
-            try
-            {
-                File.Delete(tempPath);
-            }
-            catch
-            {
-                // best effort
-            }
         }
     }
 
-    private void PruneDiskCache(string directory, int maxFiles)
+    private void PruneDiskCache(string databasePath, int maxFiles)
     {
         try
         {
-            if (!Directory.Exists(directory))
-            {
-                return;
-            }
-
-            int fileLimit = NormalizeElementCacheMaxFiles(maxFiles);
-            var files = new List<FileInfo>();
-            foreach (DirectoryInfo shard in new DirectoryInfo(directory).EnumerateDirectories())
-            {
-                // Element cache lives in two-hex shard folders; the OCR cache is in a separate
-                // "ocr" folder under the same configured root and must be pruned independently.
-                if (shard.Name.Length != 2 || !shard.Name.All(Uri.IsHexDigit))
-                {
-                    continue;
-                }
-
-                try
-                {
-                    files.AddRange(shard.EnumerateFiles("*.json"));
-                }
-                catch (IOException)
-                {
-                    // ignore a shard being modified concurrently
-                }
-            }
-
-            files.Sort((a, b) => b.LastWriteTimeUtc.CompareTo(a.LastWriteTimeUtc));
-            int kept = 0;
-            foreach (FileInfo file in files)
-            {
-                if (kept < fileLimit)
-                {
-                    kept++;
-                    continue;
-                }
-
-                try
-                {
-                    file.Delete();
-                }
-                catch
-                {
-                    // best effort
-                }
-            }
+            LingoDatabase.PruneCache(databasePath, LingoCacheKind.Element, NormalizeElementCacheMaxFiles(maxFiles));
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException)
+        catch (Exception ex)
         {
             LogDiskCacheWarning($"清理元素缓存失败（忽略）：{ex.Message}");
         }

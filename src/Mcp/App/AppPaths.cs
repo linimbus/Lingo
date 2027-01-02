@@ -22,6 +22,10 @@ public static class AppPaths
         }
     }
 
+    /// <summary>SQLite database holding shared settings and recognition caches.</summary>
+    public static string DatabaseFile => Path.Combine(DataDirectory, "lingo.db");
+
+    /// <summary>Legacy JSON settings file; imported once into the database and no longer written.</summary>
     public static string SettingsFile => Path.Combine(DataDirectory, "settings.json");
 
     public static string LogsDirectory => Path.Combine(DataDirectory, "logs");

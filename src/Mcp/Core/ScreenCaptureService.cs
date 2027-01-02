@@ -3,7 +3,6 @@ using System.Drawing;
 using System.Drawing.Imaging;
 using System.Globalization;
 using System.Runtime.InteropServices;
-using System.Windows.Forms;
 
 namespace LingoControl.Core;
 
@@ -77,19 +76,19 @@ public static class ScreenCaptureService
     {
         EnsureDpiAwareness();
         var result = new List<ScreenInfo>();
-        Screen[] screens;
+        IReadOnlyList<ScreenDescriptor> screens;
         try
         {
-            screens = Screen.AllScreens;
+            screens = ScreenInventory.AllScreens();
         }
         catch
         {
             return result;
         }
 
-        for (int i = 0; i < screens.Length; i++)
+        for (int i = 0; i < screens.Count; i++)
         {
-            Screen screen = screens[i];
+            ScreenDescriptor screen = screens[i];
             result.Add(new ScreenInfo
             {
                 Index = i,
@@ -108,7 +107,7 @@ public static class ScreenCaptureService
     public static OcrRegionInfo GetVirtualScreenBounds()
     {
         EnsureDpiAwareness();
-        Rectangle bounds = SystemInformation.VirtualScreen;
+        Rectangle bounds = ScreenInventory.VirtualScreen();
         return new OcrRegionInfo
         {
             X = bounds.X,
@@ -122,17 +121,17 @@ public static class ScreenCaptureService
     {
         EnsureDpiAwareness();
         string normalized = string.IsNullOrWhiteSpace(selection) ? "primary" : selection.Trim().ToLowerInvariant();
-        Screen[] screens;
+        IReadOnlyList<ScreenDescriptor> screens;
         try
         {
-            screens = Screen.AllScreens;
+            screens = ScreenInventory.AllScreens();
         }
         catch (Exception ex)
         {
             throw new LingoException($"无法枚举显示器：{ex.Message}");
         }
 
-        if (screens.Length == 0)
+        if (screens.Count == 0)
         {
             throw new LingoException("未检测到可用显示器，无法截屏。");
         }
@@ -143,28 +142,28 @@ public static class ScreenCaptureService
         string selectionLabel;
         if (normalized == "all")
         {
-            bounds = SystemInformation.VirtualScreen;
+            bounds = ScreenInventory.VirtualScreen();
             deviceName = "all";
             screenIndex = -1;
             selectionLabel = "all";
         }
         else if (normalized == "primary" || !int.TryParse(normalized, NumberStyles.Integer, CultureInfo.InvariantCulture, out screenIndex))
         {
-            Screen primary = screens.FirstOrDefault(s => s.Primary) ?? screens[0];
+            ScreenDescriptor primary = screens.FirstOrDefault(s => s.Primary) ?? screens[0];
             bounds = primary.Bounds;
             deviceName = primary.DeviceName;
-            screenIndex = Array.IndexOf(screens, primary);
+            screenIndex = primary.Index;
             selectionLabel = "primary";
         }
         else
         {
-            if (screenIndex < 0 || screenIndex >= screens.Length)
+            if (screenIndex < 0 || screenIndex >= screens.Count)
             {
                 throw new LingoException(
-                    $"显示器索引 {screenIndex} 超出范围（可用范围 0-{screens.Length - 1}）；screen 字段可用 primary、all 或显示器索引。");
+                    $"显示器索引 {screenIndex} 超出范围（可用范围 0-{screens.Count - 1}）；screen 字段可用 primary、all 或显示器索引。");
             }
 
-            Screen screen = screens[screenIndex];
+            ScreenDescriptor screen = screens[screenIndex];
             bounds = screen.Bounds;
             deviceName = screen.DeviceName;
             selectionLabel = screenIndex.ToString(CultureInfo.InvariantCulture);

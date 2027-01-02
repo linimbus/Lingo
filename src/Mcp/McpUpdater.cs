@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.IO;
 using System.IO.Compression;
+using System.Net;
 using System.Net.Http;
 using System.Net.Http.Headers;
 using System.Security.Cryptography;
@@ -149,7 +150,9 @@ public sealed class McpUpdateService
     private const string DefaultApiBase = "https://api.github.com";
     private const string DefaultRepository = "linimbus/Lingo";
     private readonly McpChainBridge _bridge;
-    private readonly HttpClient _http;
+    private readonly object _httpSync = new();
+    private HttpClient _http;
+    private string _currentProxy = string.Empty;
     private readonly SemaphoreSlim _operationLock = new(1, 1);
     private readonly object _statusSync = new();
     private string _status = "尚未检查更新";
@@ -158,12 +161,66 @@ public sealed class McpUpdateService
     public McpUpdateService(McpChainBridge bridge)
     {
         _bridge = bridge;
-        _http = new HttpClient
+        _http = CreateHttpClient(null);
+    }
+
+    private static HttpClient CreateHttpClient(string? proxy)
+    {
+        var handler = new SocketsHttpHandler
+        {
+            UseProxy = !string.IsNullOrWhiteSpace(proxy),
+            Proxy = ProxyConfig.CreateWebProxy(proxy),
+            AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate,
+            ConnectTimeout = TimeSpan.FromSeconds(45),
+        };
+        var client = new HttpClient(handler)
         {
             Timeout = TimeSpan.FromMinutes(20),
         };
-        _http.DefaultRequestHeaders.UserAgent.ParseAdd("lingo-mcp/" + McpVersion.Current);
-        _http.DefaultRequestHeaders.Accept.Add(new MediaTypeWithQualityHeaderValue("application/vnd.github+json"));
+        client.DefaultRequestHeaders.UserAgent.ParseAdd("lingo-mcp/" + McpVersion.Current);
+        client.DefaultRequestHeaders.Accept.Add(new MediaTypeWithQualityHeaderValue("application/vnd.github+json"));
+        return client;
+    }
+
+    private static string ResolveProxy(McpSettings settings)
+    {
+        string configured = (settings.Proxy ?? string.Empty).Trim();
+        if (configured.Length == 0)
+        {
+            configured = ProxyConfig.ReadAgentProxy();
+        }
+
+        return ProxyConfig.Normalize(configured);
+    }
+
+    /// <summary>Recreates the update HTTP client when the configured proxy changes.</summary>
+    private void EnsureProxy(string? proxy)
+    {
+        string normalized = ProxyConfig.Normalize(proxy);
+        lock (_httpSync)
+        {
+            if (string.Equals(normalized, _currentProxy, StringComparison.Ordinal))
+            {
+                return;
+            }
+
+            HttpClient next = CreateHttpClient(normalized);
+            HttpClient previous = _http;
+            _http = next;
+            _currentProxy = normalized;
+            previous.Dispose();
+        }
+    }
+
+    private HttpClient Http
+    {
+        get
+        {
+            lock (_httpSync)
+            {
+                return _http;
+            }
+        }
     }
 
     public string Status
@@ -233,6 +290,7 @@ public sealed class McpUpdateService
         await _operationLock.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
+            EnsureProxy(ResolveProxy(settings));
             return await CheckCoreAsync(settings, cancellationToken).ConfigureAwait(false);
         }
         finally
@@ -258,30 +316,7 @@ public sealed class McpUpdateService
             ? (urlElement.GetString() ?? string.Empty)
             : $"https://github.com/{Repository}/releases/latest";
 
-        var assets = new List<UpdateAssetInfo>();
-        if (root.TryGetProperty("assets", out JsonElement assetsElement) &&
-            assetsElement.ValueKind == JsonValueKind.Array)
-        {
-            foreach (JsonElement asset in assetsElement.EnumerateArray())
-            {
-                string name = asset.TryGetProperty("name", out JsonElement nameElement) &&
-                              nameElement.ValueKind == JsonValueKind.String
-                    ? (nameElement.GetString() ?? string.Empty)
-                    : string.Empty;
-                string url = asset.TryGetProperty("browser_download_url", out JsonElement dlElement) &&
-                             dlElement.ValueKind == JsonValueKind.String
-                    ? (dlElement.GetString() ?? string.Empty)
-                    : string.Empty;
-                long size = asset.TryGetProperty("size", out JsonElement sizeElement) &&
-                            sizeElement.TryGetInt64(out long parsedSize)
-                    ? parsedSize
-                    : 0;
-                if (name.Length > 0 && Uri.TryCreate(url, UriKind.Absolute, out Uri? uri))
-                {
-                    assets.Add(new UpdateAssetInfo(name, uri, size));
-                }
-            }
-        }
+        List<UpdateAssetInfo> assets = ParseAssets(root);
 
         UpdateAssetInfo? softwareAsset = FindAsset(assets, $"lingo-mcp-{latestVersion}.zip", "lingo-mcp-", ".zip");
         UpdateAssetInfo? modelAsset = FindAsset(assets, $"lingo-models-{latestVersion}.zip", "lingo-models-", ".zip");
@@ -361,6 +396,135 @@ public sealed class McpUpdateService
         return result;
     }
 
+    private static List<UpdateAssetInfo> ParseAssets(JsonElement root)
+    {
+        var assets = new List<UpdateAssetInfo>();
+        if (root.TryGetProperty("assets", out JsonElement assetsElement) &&
+            assetsElement.ValueKind == JsonValueKind.Array)
+        {
+            foreach (JsonElement asset in assetsElement.EnumerateArray())
+            {
+                string name = asset.TryGetProperty("name", out JsonElement nameElement) &&
+                              nameElement.ValueKind == JsonValueKind.String
+                    ? (nameElement.GetString() ?? string.Empty)
+                    : string.Empty;
+                string url = asset.TryGetProperty("browser_download_url", out JsonElement dlElement) &&
+                             dlElement.ValueKind == JsonValueKind.String
+                    ? (dlElement.GetString() ?? string.Empty)
+                    : string.Empty;
+                long size = asset.TryGetProperty("size", out JsonElement sizeElement) &&
+                            sizeElement.TryGetInt64(out long parsedSize)
+                    ? parsedSize
+                    : 0;
+                if (name.Length > 0 && Uri.TryCreate(url, UriKind.Absolute, out Uri? uri))
+                {
+                    assets.Add(new UpdateAssetInfo(name, uri, size));
+                }
+            }
+        }
+
+        return assets;
+    }
+
+    /// <summary>
+    /// Downloads and installs model files from the GitHub Release matching the given version
+    /// (defaults to the running version). Does not update the MCP executable or require a restart.
+    /// </summary>
+    public async Task<string> DownloadModelsForVersionAsync(
+        McpSettings settings,
+        string? version = null,
+        string? targetModelRoot = null,
+        CancellationToken cancellationToken = default)
+    {
+        string targetVersion = (version ?? McpVersion.Current).Trim().TrimStart('v', 'V');
+        if (targetVersion.Length == 0)
+        {
+            throw new InvalidOperationException("无法读取当前版本号。");
+        }
+
+        await _operationLock.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            EnsureProxy(ResolveProxy(settings));
+            SetStatus($"正在查找 {targetVersion} 版本 Release 的模型文件…");
+            JsonDocument? document = await TryGetReleaseJsonAsync(targetVersion, cancellationToken).ConfigureAwait(false)
+                ?? throw new InvalidOperationException(
+                    $"未找到与版本 {targetVersion} 对应的 GitHub Release（tag {targetVersion} 或 v{targetVersion}）。");
+            using (document)
+            {
+                List<UpdateAssetInfo> assets = ParseAssets(document.RootElement);
+                UpdateAssetInfo? modelAsset = FindAsset(
+                    assets, $"lingo-models-{targetVersion}.zip", "lingo-models-", ".zip")
+                    ?? throw new InvalidOperationException(
+                        $"版本 {targetVersion} 的 Release 中未找到模型包 lingo-models-{targetVersion}.zip。");
+                UpdateAssetInfo? modelSha = FindAsset(assets, modelAsset.Name + ".sha256", null, null);
+                UpdateAssetInfo? manifestAsset = FindAsset(
+                    assets, $"lingo-models-{targetVersion}.sha256.json", "lingo-models-", ".sha256.json");
+
+                ModelManifest? manifest = null;
+                if (manifestAsset is not null)
+                {
+                    try
+                    {
+                        manifest = ModelManifest.Parse(
+                            await GetStringAsync(manifestAsset.DownloadUrl, cancellationToken).ConfigureAwait(false));
+                    }
+                    catch (Exception ex) when (ex is not OperationCanceledException)
+                    {
+                        McpLog.Warn("无法读取模型 SHA256 清单：" + ex.Message);
+                    }
+                }
+
+                string tempRoot = Path.Combine(Path.GetTempPath(), "lingo-mcp-models-" + Guid.NewGuid().ToString("N"));
+                Directory.CreateDirectory(tempRoot);
+                try
+                {
+                    SetStatus($"正在下载 {modelAsset.Name}…");
+                    string zipPath = Path.Combine(tempRoot, "models.zip");
+                    await DownloadFileAsync(modelAsset.DownloadUrl, zipPath, cancellationToken).ConfigureAwait(false);
+                    await VerifyDownloadedArchiveAsync(
+                        zipPath, modelSha, manifest?.ArchiveSha256, cancellationToken).ConfigureAwait(false);
+
+                    string extractDir = Path.Combine(tempRoot, "extract");
+                    ZipFile.ExtractToDirectory(zipPath, extractDir);
+                    if (manifest is not null && manifest.Files.Count > 0)
+                    {
+                        VerifyExtractedModelHashes(extractDir, manifest);
+                    }
+
+                    string extractedModels = FindModelSourceDirectory(extractDir)
+                        ?? throw new InvalidOperationException("模型包中未找到 Models\\icon_detect_v3.onnx。");
+                    string destinationModels = targetModelRoot ?? Path.Combine(ResolveModelRoot(settings), "Models");
+                    using (await _bridge.AcquireExclusiveAsync(cancellationToken).ConfigureAwait(false))
+                    {
+                        CopyDirectory(extractedModels, destinationModels);
+                    }
+
+                    int fileCount = Directory.EnumerateFiles(extractedModels, "*", SearchOption.AllDirectories).Count();
+                    string message = $"已下载并安装 {targetVersion} 版本模型（{fileCount} 个文件）到 {destinationModels}。";
+                    SetStatus(message);
+                    AppDbLog.Info("system", message);
+                    return message;
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    string message = $"下载 {targetVersion} 版本模型失败：{ex.Message}";
+                    AppDbLog.Error("system", message);
+                    SetStatus(message);
+                    throw;
+                }
+                finally
+                {
+                    TryDeleteDirectory(tempRoot);
+                }
+            }
+        }
+        finally
+        {
+            _operationLock.Release();
+        }
+    }
+
     private static UpdateAssetInfo? FindAsset(
         List<UpdateAssetInfo> assets, string? exactName, string? prefix, string? suffix)
     {
@@ -391,6 +555,7 @@ public sealed class McpUpdateService
         await _operationLock.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
+            EnsureProxy(ResolveProxy(settings));
             if (!check.HasUpdates)
             {
                 SetUpdateAvailable(false);
@@ -560,7 +725,7 @@ public sealed class McpUpdateService
     private async Task<JsonDocument> GetJsonAsync(string url, CancellationToken cancellationToken)
     {
         using var request = new HttpRequestMessage(HttpMethod.Get, url);
-        using HttpResponseMessage response = await _http.SendAsync(request, cancellationToken).ConfigureAwait(false);
+        using HttpResponseMessage response = await Http.SendAsync(request, cancellationToken).ConfigureAwait(false);
         string text = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
         if (!response.IsSuccessStatusCode)
         {
@@ -570,9 +735,33 @@ public sealed class McpUpdateService
         return JsonDocument.Parse(text);
     }
 
+    private async Task<JsonDocument?> TryGetReleaseJsonAsync(string version, CancellationToken cancellationToken)
+    {
+        foreach (string tag in new[] { version, "v" + version })
+        {
+            string url = $"{ApiBase}/repos/{Repository}/releases/tags/{Uri.EscapeDataString(tag)}";
+            using var request = new HttpRequestMessage(HttpMethod.Get, url);
+            using HttpResponseMessage response = await Http.SendAsync(request, cancellationToken).ConfigureAwait(false);
+            if (response.StatusCode == System.Net.HttpStatusCode.NotFound)
+            {
+                continue;
+            }
+
+            string text = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+            if (!response.IsSuccessStatusCode)
+            {
+                throw new InvalidOperationException($"GitHub Release 请求失败（HTTP {(int)response.StatusCode}）：{Truncate(text, 240)}");
+            }
+
+            return JsonDocument.Parse(text);
+        }
+
+        return null;
+    }
+
     private async Task<string> GetStringAsync(Uri uri, CancellationToken cancellationToken)
     {
-        using HttpResponseMessage response = await _http.GetAsync(uri, cancellationToken).ConfigureAwait(false);
+        using HttpResponseMessage response = await Http.GetAsync(uri, cancellationToken).ConfigureAwait(false);
         string text = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
         if (!response.IsSuccessStatusCode)
         {
@@ -584,7 +773,7 @@ public sealed class McpUpdateService
 
     private async Task DownloadFileAsync(Uri uri, string path, CancellationToken cancellationToken)
     {
-        using HttpResponseMessage response = await _http.GetAsync(
+        using HttpResponseMessage response = await Http.GetAsync(
             uri, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
         if (!response.IsSuccessStatusCode)
         {

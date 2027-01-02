@@ -1,7 +1,8 @@
+using System.Diagnostics;
 using System.Drawing;
 using System.IO;
-using System.Windows.Forms;
 using System.Windows.Threading;
+using LingoMcp.Ui;
 
 namespace LingoMcp;
 
@@ -12,9 +13,9 @@ public sealed class McpApplicationContext
     private readonly McpChainBridge _bridge;
     private readonly McpServerHost _server;
     private readonly McpUpdateService _updates;
-    private readonly NotifyIcon _tray;
-    private readonly ContextMenuStrip _trayMenu;
-    private readonly ToolStripMenuItem _toggleServerItem;
+    private readonly ScheduledTaskService _tasks;
+    private readonly TrayIcon _tray;
+    private TrayMenuWindow? _trayMenu;
     private readonly CancellationTokenSource _lifetimeCts = new();
     private readonly Dispatcher _uiDispatcher;
     private readonly Icon _appIcon;
@@ -33,31 +34,23 @@ public sealed class McpApplicationContext
         _bridge = new McpChainBridge(_store, _settings);
         _server = new McpServerHost(_store, _bridge);
         _updates = new McpUpdateService(_bridge);
+        AppDbLog.Configure(() => McpSettingsStore.EffectiveDataDirectory(_settings));
+        _tasks = new ScheduledTaskService(_bridge, () => _settings);
+        _tasks.Start();
         BindOptions = McpNetwork.GetBindOptions();
 
         _appIcon = LoadIconFile("app.ico", fallback: null);
         _updateIcon = LoadIconFile("app-update.ico", _appIcon);
         _updates.UpdateAvailableChanged += OnUpdateAvailableChanged;
-        _trayMenu = new ContextMenuStrip();
-        var openItem = new ToolStripMenuItem("打开设置");
-        openItem.Click += (_, _) => ShowSettings();
-        _toggleServerItem = new ToolStripMenuItem("启动服务");
-        _toggleServerItem.Click += async (_, _) => await ToggleServerAsync();
-        var exitItem = new ToolStripMenuItem("退出");
-        exitItem.Click += (_, _) => ExitApplication();
-        _trayMenu.Items.Add(openItem);
-        _trayMenu.Items.Add(_toggleServerItem);
-        _trayMenu.Items.Add(new ToolStripSeparator());
-        _trayMenu.Items.Add(exitItem);
 
-        _tray = new NotifyIcon
+        _tray = new TrayIcon
         {
             Icon = _appIcon,
             Text = "lingo-mcp",
-            ContextMenuStrip = _trayMenu,
-            Visible = true,
         };
-        _tray.DoubleClick += (_, _) => ShowSettings();
+        _tray.DoubleClicked += ShowSettings;
+        _tray.ContextMenuRequested += ShowTrayMenu;
+        _tray.Visible = true;
         UpdateTrayText();
 
         if (!startHidden)
@@ -83,6 +76,10 @@ public sealed class McpApplicationContext
     public McpServerHost Server => _server;
 
     public McpUpdateService Updates => _updates;
+
+    public OperationRecorder Recorder => _server.Recorder;
+
+    public ScheduledTaskService Tasks => _tasks;
 
     public IReadOnlyList<BindAddressOption> BindOptions { get; }
 
@@ -146,11 +143,42 @@ public sealed class McpApplicationContext
         _trayBalloonShown = true;
         try
         {
-            _tray.ShowBalloonTip(2500, "lingo-mcp", "服务继续在后台运行，可从托盘图标重新打开设置。", ToolTipIcon.Info);
+            _tray.ShowBalloon("lingo-mcp", "服务继续在后台运行，可从托盘图标重新打开设置。");
         }
         catch
         {
             // tray balloons are optional
+        }
+    }
+
+    private void ShowTrayMenu()
+    {
+        if (_exiting)
+        {
+            return;
+        }
+
+        try
+        {
+            _trayMenu?.Close();
+            var menu = new TrayMenuWindow();
+            _trayMenu = menu;
+            menu.SetServerRunning(_server.IsRunning);
+            menu.OpenSettingsRequested += ShowSettings;
+            menu.ToggleServerRequested += () => _ = ToggleServerAsync();
+            menu.ExitRequested += ExitApplication;
+            menu.Closed += (_, _) =>
+            {
+                if (ReferenceEquals(_trayMenu, menu))
+                {
+                    _trayMenu = null;
+                }
+            };
+            menu.ShowAtCursor();
+        }
+        catch (Exception ex)
+        {
+            McpLog.Warn("打开托盘菜单失败：" + ex.Message);
         }
     }
 
@@ -166,7 +194,24 @@ public sealed class McpApplicationContext
         }
         catch
         {
-            // fall back below
+            // fall back to the embedded icon below
+        }
+
+        try
+        {
+            using Stream? resource = typeof(McpApplicationContext).Assembly
+                .GetManifestResourceStream("LingoMcp." + fileName);
+            if (resource is not null)
+            {
+                var buffer = new MemoryStream();
+                resource.CopyTo(buffer);
+                buffer.Position = 0;
+                return new Icon(buffer);
+            }
+        }
+        catch
+        {
+            // embedded icon unavailable; continue with fallbacks
         }
 
         if (fallback is not null)
@@ -176,7 +221,8 @@ public sealed class McpApplicationContext
 
         try
         {
-            Icon? extracted = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
+            string? executable = Environment.ProcessPath;
+            Icon? extracted = string.IsNullOrEmpty(executable) ? null : Icon.ExtractAssociatedIcon(executable);
             if (extracted is not null)
             {
                 return extracted;
@@ -249,7 +295,6 @@ public sealed class McpApplicationContext
         try
         {
             _tray.Text = text;
-            _toggleServerItem.Text = _server.IsRunning ? "停止服务" : "启动服务";
         }
         catch
         {
@@ -277,6 +322,7 @@ public sealed class McpApplicationContext
             await _server.StartAsync(_settings);
             UpdateTrayText();
             _form?.RefreshStatus();
+            AppDbLog.Info("system", "MCP 服务已启动：" + Endpoint);
             return null;
         }
         catch (Exception ex)
@@ -294,6 +340,7 @@ public sealed class McpApplicationContext
         await _server.StopAsync();
         UpdateTrayText();
         _form?.RefreshStatus();
+        AppDbLog.Info("system", "MCP 服务已停止。");
     }
 
     /// <summary>Saves settings, applies cache/data-directory changes and optionally starts/restarts the server.</summary>
@@ -332,7 +379,7 @@ public sealed class McpApplicationContext
         _settings = clone;
         try
         {
-            McpSettingsStore.ApplyCliSettings(_settings);
+            McpSettingsStore.ApplySettings(_settings);
         }
         catch (Exception ex)
         {
@@ -408,9 +455,27 @@ public sealed class McpApplicationContext
 
         try
         {
+            _tasks.Dispose();
+        }
+        catch
+        {
+            // ignore scheduler teardown failures
+        }
+
+        try
+        {
+            _trayMenu?.Close();
+            _trayMenu = null;
+        }
+        catch
+        {
+            // ignore
+        }
+
+        try
+        {
             _tray.Visible = false;
             _tray.Dispose();
-            _trayMenu.Dispose();
         }
         catch
         {

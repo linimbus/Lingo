@@ -1,13 +1,14 @@
 using System.Globalization;
+using System.IO;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using LingoControl.App;
 using LingoControl.Core;
 
-namespace LingoCli;
+namespace LingoMcp;
 
-public static partial class Program
+public static partial class ActionChainRuntime
 {
     private sealed record DelayRange(int MinMs, int MaxMs)
     {
@@ -110,7 +111,7 @@ public static partial class Program
 
             if (value.ValueKind != JsonValueKind.String)
             {
-                throw new CliUsageException($"{_context}: 参数 {names[0]} 必须是字符串。");
+                throw new ChainUsageException($"{_context}: 参数 {names[0]} 必须是字符串。");
             }
 
             return value.GetString();
@@ -121,7 +122,7 @@ public static partial class Program
             string? value = GetString(name);
             if (string.IsNullOrWhiteSpace(value))
             {
-                throw new CliUsageException($"{_context}: 缺少字符串参数 {name}。");
+                throw new ChainUsageException($"{_context}: 缺少字符串参数 {name}。");
             }
 
             return value;
@@ -136,7 +137,7 @@ public static partial class Program
 
             if (value.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
             {
-                throw new CliUsageException($"{_context}: 参数 {name} 必须是 true 或 false。");
+                throw new ChainUsageException($"{_context}: 参数 {name} 必须是 true 或 false。");
             }
 
             return value.GetBoolean();
@@ -152,7 +153,7 @@ public static partial class Program
             int parsed = ReadIntElement(value, $"{_context}.{name}");
             if (parsed < min || parsed > max)
             {
-                throw new CliUsageException($"{_context}: 参数 {name} 必须在 {min}-{max} 之间。");
+                throw new ChainUsageException($"{_context}: 参数 {name} 必须在 {min}-{max} 之间。");
             }
 
             return parsed;
@@ -160,7 +161,7 @@ public static partial class Program
 
         public int RequireInt(string name, int min, int max)
         {
-            return GetInt(name, min, max) ?? throw new CliUsageException($"{_context}: 缺少整数参数 {name}。");
+            return GetInt(name, min, max) ?? throw new ChainUsageException($"{_context}: 缺少整数参数 {name}。");
         }
 
         public double? GetDouble(string name, double min, double max)
@@ -173,12 +174,12 @@ public static partial class Program
             if (value.ValueKind != JsonValueKind.Number || !value.TryGetDouble(out double parsed) ||
                 double.IsNaN(parsed) || double.IsInfinity(parsed))
             {
-                throw new CliUsageException($"{_context}: 参数 {name} 必须是数值。");
+                throw new ChainUsageException($"{_context}: 参数 {name} 必须是数值。");
             }
 
             if (parsed < min || parsed > max)
             {
-                throw new CliUsageException($"{_context}: 参数 {name} 必须在 {min}-{max} 之间。");
+                throw new ChainUsageException($"{_context}: 参数 {name} 必须在 {min}-{max} 之间。");
             }
 
             return parsed;
@@ -193,7 +194,7 @@ public static partial class Program
 
             if (value.ValueKind != JsonValueKind.Array)
             {
-                throw new CliUsageException($"{_context}: 参数 {name} 必须是字符串数组。");
+                throw new ChainUsageException($"{_context}: 参数 {name} 必须是字符串数组。");
             }
 
             var result = new List<string>();
@@ -201,7 +202,7 @@ public static partial class Program
             {
                 if (item.ValueKind != JsonValueKind.String)
                 {
-                    throw new CliUsageException($"{_context}: 参数 {name} 的元素必须是字符串。");
+                    throw new ChainUsageException($"{_context}: 参数 {name} 的元素必须是字符串。");
                 }
 
                 string? text = item.GetString();
@@ -233,7 +234,7 @@ public static partial class Program
                 {
                     if (item.ValueKind != JsonValueKind.String)
                     {
-                        throw new CliUsageException($"{_context}: modifiers 数组元素必须是字符串。");
+                        throw new ChainUsageException($"{_context}: modifiers 数组元素必须是字符串。");
                     }
 
                     parts.Add(item.GetString() ?? string.Empty);
@@ -242,7 +243,7 @@ public static partial class Program
                 return string.Join(",", parts);
             }
 
-            throw new CliUsageException($"{_context}: modifiers 必须是字符串或字符串数组。");
+            throw new ChainUsageException($"{_context}: modifiers 必须是字符串或字符串数组。");
         }
 
         public long? GetHwnd(string name)
@@ -262,7 +263,7 @@ public static partial class Program
                 return ParseOptionalHwnd(value.GetString());
             }
 
-            throw new CliUsageException($"{_context}: 参数 {name} 必须是窗口句柄。");
+            throw new ChainUsageException($"{_context}: 参数 {name} 必须是窗口句柄。");
         }
 
         public DelayRange? GetDelay(params string[] names)
@@ -280,7 +281,7 @@ public static partial class Program
     {
         if (value.ValueKind != JsonValueKind.Number || !value.TryGetInt32(out int parsed))
         {
-            throw new CliUsageException($"{context} 必须是整数。");
+            throw new ChainUsageException($"{context} 必须是整数。");
         }
 
         return parsed;
@@ -293,7 +294,7 @@ public static partial class Program
             int ms = ReadIntElement(value, context);
             if (ms < 0 || ms > 120000)
             {
-                throw new CliUsageException($"{context} 必须在 0-120000 毫秒之间。");
+                throw new ChainUsageException($"{context} 必须在 0-120000 毫秒之间。");
             }
 
             return new DelayRange(ms, ms);
@@ -306,13 +307,13 @@ public static partial class Program
             int max = delayArgs.RequireInt("max", 0, 120000);
             if (max < min)
             {
-                throw new CliUsageException($"{context}: max 不能小于 min。");
+                throw new ChainUsageException($"{context}: max 不能小于 min。");
             }
 
             return new DelayRange(min, max);
         }
 
-        throw new CliUsageException($"{context} 必须是毫秒整数或 {{\"min\":..,\"max\":..}} 对象。");
+        throw new ChainUsageException($"{context} 必须是毫秒整数或 {{\"min\":..,\"max\":..}} 对象。");
     }
 
     private static JsonObject WindowToNode(WindowMatchInfo info)
@@ -345,7 +346,7 @@ public static partial class Program
         {
             if (!long.TryParse(value[2..], NumberStyles.HexNumber, CultureInfo.InvariantCulture, out long hex))
             {
-                throw new CliUsageException($"窗口句柄无效：{raw}");
+                throw new ChainUsageException($"窗口句柄无效：{raw}");
             }
 
             return hex;
@@ -353,7 +354,7 @@ public static partial class Program
 
         if (!long.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out long dec))
         {
-            throw new CliUsageException($"窗口句柄无效：{raw}");
+            throw new ChainUsageException($"窗口句柄无效：{raw}");
         }
 
         return dec;
@@ -406,6 +407,8 @@ public static partial class Program
         "language", "languageTag", "model", "elementModel", "cacheDir", "noCache", "cache",
         "backend", "inputSize", "confidence", "iou", "maxDetections",
         "ocrModelTier", "ocrTier", "ocrModelDirectory", "inferenceCacheIdleMinutes",
+        // Metadata fields used by the action chain library (lingo_chain_save/list); ignored at runtime.
+        "name", "description",
     };
 
     private static void ValidateRootKeys(JsonElement root)
@@ -414,7 +417,7 @@ public static partial class Program
         {
             if (!RootAllowedKeys.Contains(property.Name))
             {
-                throw new CliUsageException($"未知顶层字段：{property.Name}");
+                throw new ChainUsageException($"未知顶层字段：{property.Name}");
             }
         }
     }
@@ -438,7 +441,7 @@ public static partial class Program
             {
                 if (item.ValueKind != JsonValueKind.String)
                 {
-                    throw new CliUsageException($"{names[0]} 数组元素必须是字符串。");
+                    throw new ChainUsageException($"{names[0]} 数组元素必须是字符串。");
                 }
 
                 string? text = item.GetString();
@@ -450,7 +453,7 @@ public static partial class Program
         }
         else
         {
-            throw new CliUsageException($"{names[0]} 必须是字符串数组或逗号分隔字符串。");
+            throw new ChainUsageException($"{names[0]} 必须是字符串数组或逗号分隔字符串。");
         }
 
         if (parts.Count == 0)
@@ -545,41 +548,12 @@ public static partial class Program
 
     private sealed record ChainExecution(JsonObject Result, bool Compact, string? OutputPath);
 
-    private static async Task<int> RunChainAsync(string jsonText)
-    {
-        using var cts = new CancellationTokenSource();
-        ConsoleCancelEventHandler cancelHandler = (_, e) =>
-        {
-            e.Cancel = true;
-            try
-            {
-                cts.Cancel();
-            }
-            catch (ObjectDisposedException)
-            {
-                // chain already finished
-            }
-        };
-        Console.CancelKeyPress += cancelHandler;
-        try
-        {
-            ChainExecution execution = await ExecuteChainAsync(jsonText, cts.Token).ConfigureAwait(false);
-            WriteJsonNode(execution.Result, execution.Compact, execution.OutputPath);
-            bool ok = execution.Result["ok"]?.GetValue<bool>() == true;
-            return ok ? 0 : 1;
-        }
-        finally
-        {
-            Console.CancelKeyPress -= cancelHandler;
-        }
-    }
-
     private static async Task<ChainExecution> ExecuteChainAsync(
         string jsonText, CancellationToken externalToken, ElementDetectionService? sharedElementService = null)
     {
         if (string.IsNullOrWhiteSpace(jsonText))
         {
-            throw new CliUsageException("JSON 输入不能为空。");
+            throw new ChainUsageException("JSON 输入不能为空。");
         }
 
         JsonDocument document;
@@ -593,7 +567,7 @@ public static partial class Program
         }
         catch (JsonException ex)
         {
-            throw new CliUsageException($"JSON 解析失败：{ex.Message}");
+            throw new ChainUsageException($"JSON 解析失败：{ex.Message}");
         }
 
         using (document)
@@ -601,7 +575,7 @@ public static partial class Program
             JsonElement root = document.RootElement;
             if (root.ValueKind != JsonValueKind.Object)
             {
-                throw new CliUsageException("JSON 顶层必须是对象。");
+                throw new ChainUsageException("JSON 顶层必须是对象。");
             }
 
             ValidateRootKeys(root);
@@ -616,29 +590,29 @@ public static partial class Program
                 catch (Exception ex) when (ex is ArgumentException or NotSupportedException or
                                                PathTooLongException or System.Security.SecurityException or IOException)
                 {
-                    throw new CliUsageException($"dataDir 无效：{ex.Message}");
+                    throw new ChainUsageException($"dataDir 无效：{ex.Message}");
                 }
             }
 
             if (!rootArgs.TryGetValue(out JsonElement stepsElement, "steps"))
             {
-                throw new CliUsageException("JSON 缺少 steps 动作数组。");
+                throw new ChainUsageException("JSON 缺少 steps 动作数组。");
             }
 
             if (stepsElement.ValueKind != JsonValueKind.Array)
             {
-                throw new CliUsageException("JSON 的 steps 必须是数组。");
+                throw new ChainUsageException("JSON 的 steps 必须是数组。");
             }
 
             int totalSteps = stepsElement.GetArrayLength();
             if (totalSteps == 0)
             {
-                throw new CliUsageException("JSON 的 steps 不能为空数组。");
+                throw new ChainUsageException("JSON 的 steps 不能为空数组。");
             }
 
             if (totalSteps > 1000)
             {
-                throw new CliUsageException("JSON 动作链最多支持 1000 步。");
+                throw new ChainUsageException("JSON 动作链最多支持 1000 步。");
             }
 
             bool stopOnError = rootArgs.GetBool("stopOnError", true);
@@ -700,7 +674,7 @@ public static partial class Program
                     string contextLabel = $"steps[{index - 1}]";
                     if (stepElement.ValueKind != JsonValueKind.Object)
                     {
-                        throw new CliUsageException($"{contextLabel} 必须是对象。");
+                        throw new ChainUsageException($"{contextLabel} 必须是对象。");
                     }
 
                     if (token.IsCancellationRequested)
@@ -779,7 +753,7 @@ public static partial class Program
                         chainError ??= error;
                         cancellationRequested |= !timedOut;
                     }
-                    catch (Exception ex) when (ex is CliUsageException or LingoException or OcrException or
+                    catch (Exception ex) when (ex is ChainUsageException or LingoException or OcrException or
                                                    ElementDetectionException or IOException or UnauthorizedAccessException or
                                                    ArgumentException or NotSupportedException or
                                                    System.Security.SecurityException)
@@ -932,7 +906,7 @@ public static partial class Program
             case "file":
                 return await GuiStepFileAsync(step, dryRun, token, context).ConfigureAwait(false);
             default:
-                throw new CliUsageException($"{step.Context}: 未知动作 '{action}'。");
+                throw new ChainUsageException($"{step.Context}: 未知动作 '{action}'。");
         }
     }
 
@@ -983,7 +957,7 @@ public static partial class Program
         if (string.IsNullOrWhiteSpace(process) && string.IsNullOrWhiteSpace(title) &&
             string.IsNullOrWhiteSpace(cls) && !hwnd.HasValue)
         {
-            throw new CliUsageException($"{step.Context}: 需要 process、title、class 或 hwnd 指定窗口。");
+            throw new ChainUsageException($"{step.Context}: 需要 process、title、class 或 hwnd 指定窗口。");
         }
 
         int timeout = step.GetInt("timeout", 0, 600000) ?? defaultTimeoutMs;
@@ -1035,7 +1009,7 @@ public static partial class Program
                 GuiStepWindowOp(step, operation, dryRun, token),
             "move" => GuiStepWindowMove(step, dryRun, token),
             "resize" => GuiStepWindowResize(step, dryRun, token),
-            _ => throw new CliUsageException(
+            _ => throw new ChainUsageException(
                 $"{step.Context}: window operation 只能是 focus、close、minimize、maximize、restore、move 或 resize。"),
         };
     }
@@ -1074,7 +1048,7 @@ public static partial class Program
             }
             else
             {
-                throw new CliUsageException($"{step.Context}: args 必须是字符串或数组。");
+                throw new ChainUsageException($"{step.Context}: args 必须是字符串或数组。");
             }
         }
 
@@ -1211,7 +1185,7 @@ public static partial class Program
         int? y = step.GetInt("y", -100000, 100000);
         if (x.HasValue != y.HasValue)
         {
-            throw new CliUsageException($"{step.Context}: x 和 y 必须同时提供。");
+            throw new ChainUsageException($"{step.Context}: x 和 y 必须同时提供。");
         }
 
         if (x.HasValue)
@@ -1266,7 +1240,7 @@ public static partial class Program
         int? y = step.GetInt("y", -100000, 100000);
         if (x.HasValue != y.HasValue)
         {
-            throw new CliUsageException($"{step.Context}: x 和 y 必须同时提供。");
+            throw new ChainUsageException($"{step.Context}: x 和 y 必须同时提供。");
         }
 
         bool fromCursor = !x.HasValue;
@@ -1284,7 +1258,7 @@ public static partial class Program
         string button = (forcedButton ?? step.GetString("button") ?? "left").Trim().ToLowerInvariant();
         if (button is not ("left" or "right" or "middle"))
         {
-            throw new CliUsageException($"{step.Context}: button 只能是 left、right 或 middle。");
+            throw new ChainUsageException($"{step.Context}: button 只能是 left、right 或 middle。");
         }
 
         int count = forcedCount ?? step.GetInt("count", 1, 20) ?? 1;
@@ -1313,7 +1287,7 @@ public static partial class Program
         int? y = step.GetInt("y", -100000, 100000);
         if (x.HasValue != y.HasValue)
         {
-            throw new CliUsageException($"{step.Context}: x 和 y 必须同时提供。");
+            throw new ChainUsageException($"{step.Context}: x 和 y 必须同时提供。");
         }
 
         if (x.HasValue)
@@ -1324,7 +1298,7 @@ public static partial class Program
         string button = (step.GetString("button") ?? "left").Trim().ToLowerInvariant();
         if (button is not ("left" or "right" or "middle"))
         {
-            throw new CliUsageException($"{step.Context}: button 只能是 left、right 或 middle。");
+            throw new ChainUsageException($"{step.Context}: button 只能是 left、right 或 middle。");
         }
 
         if (!dryRun)
@@ -1360,7 +1334,7 @@ public static partial class Program
             }
         }
 
-        throw new CliUsageException($"{context} 必须是 {{x,y}} 对象、[x,y] 数组或 \"x,y\" 字符串。");
+        throw new ChainUsageException($"{context} 必须是 {{x,y}} 对象、[x,y] 数组或 \"x,y\" 字符串。");
     }
 
     private static JsonObject GuiStepDrag(StepArgs step, bool dryRun)
@@ -1375,7 +1349,7 @@ public static partial class Program
         {
             if (!hasFrom || !hasTo)
             {
-                throw new CliUsageException($"{step.Context}: from 和 to 必须同时提供。");
+                throw new ChainUsageException($"{step.Context}: from 和 to 必须同时提供。");
             }
 
             (fromX, fromY) = ParsePointElement(fromElement, $"{step.Context}.from");
@@ -1390,7 +1364,7 @@ public static partial class Program
         }
         else
         {
-            throw new CliUsageException($"{step.Context}: drag 需要 from/to 或 x1/y1/x2/y2。");
+            throw new ChainUsageException($"{step.Context}: drag 需要 from/to 或 x1/y1/x2/y2。");
         }
 
         ValidatePointInVirtualScreen(fromX, fromY, $"{step.Context}.from");
@@ -1399,7 +1373,7 @@ public static partial class Program
         string button = (step.GetString("button") ?? "left").Trim().ToLowerInvariant();
         if (button is not ("left" or "right" or "middle"))
         {
-            throw new CliUsageException($"{step.Context}: button 只能是 left、right 或 middle。");
+            throw new ChainUsageException($"{step.Context}: button 只能是 left、right 或 middle。");
         }
 
         int duration = step.GetInt("durationMs", 0, 60000) ?? 400;
@@ -1428,7 +1402,7 @@ public static partial class Program
         int? y = step.GetInt("y", -100000, 100000);
         if (x.HasValue != y.HasValue)
         {
-            throw new CliUsageException($"{step.Context}: x 和 y 必须同时提供。");
+            throw new ChainUsageException($"{step.Context}: x 和 y 必须同时提供。");
         }
 
         if (x.HasValue)
@@ -1459,7 +1433,7 @@ public static partial class Program
         int sources = (text is null ? 0 : 1) + (file is null ? 0 : 1) + (base64 is null ? 0 : 1);
         if (sources != 1)
         {
-            throw new CliUsageException($"{step.Context}: text、textFile/file、base64 必须且只能提供一个。");
+            throw new ChainUsageException($"{step.Context}: text、textFile/file、base64 必须且只能提供一个。");
         }
 
         if (text is not null)
@@ -1484,7 +1458,7 @@ public static partial class Program
         }
         catch (FormatException ex)
         {
-            throw new CliUsageException($"{step.Context}: base64 无效：{ex.Message}");
+            throw new ChainUsageException($"{step.Context}: base64 无效：{ex.Message}");
         }
     }
 
@@ -1493,7 +1467,7 @@ public static partial class Program
         string text = ReadStepTextSource(step);
         if (text.Length == 0)
         {
-            throw new CliUsageException($"{step.Context}: 文本内容不能为空。");
+            throw new ChainUsageException($"{step.Context}: 文本内容不能为空。");
         }
 
         int interval = step.GetInt("intervalMs", 0, 2000) ?? 8;
@@ -1588,7 +1562,7 @@ public static partial class Program
 
             if (paths.Count == 0)
             {
-                throw new CliUsageException($"{step.Context}: setFile 或 setFiles 至少需要一个文件路径。");
+                throw new ChainUsageException($"{step.Context}: setFile 或 setFiles 至少需要一个文件路径。");
             }
 
             if (!dryRun)
@@ -1605,7 +1579,7 @@ public static partial class Program
 
         if (operation is not null && operation != "get")
         {
-            throw new CliUsageException($"{step.Context}: 未知 clipboard operation：{operation}");
+            throw new ChainUsageException($"{step.Context}: 未知 clipboard operation：{operation}");
         }
 
         if (dryRun)
@@ -1633,7 +1607,7 @@ public static partial class Program
         bool hasTextSource = step.Has("text", "textFile", "file", "base64");
         if (files.Count > 0 && hasTextSource)
         {
-            throw new CliUsageException($"{step.Context}: files 不能与文本来源同时使用。");
+            throw new ChainUsageException($"{step.Context}: files 不能与文本来源同时使用。");
         }
 
         bool textSet = false;
@@ -1649,7 +1623,7 @@ public static partial class Program
             string text = ReadStepTextSource(step);
             if (text.Length == 0)
             {
-                throw new CliUsageException($"{step.Context}: 文本内容不能为空。");
+                throw new ChainUsageException($"{step.Context}: 文本内容不能为空。");
             }
 
             textSet = true;
@@ -1700,7 +1674,7 @@ public static partial class Program
         }
         else
         {
-            throw new CliUsageException($"{step.Context}: screen 必须是 primary、all、索引数字或字符串。");
+            throw new ChainUsageException($"{step.Context}: screen 必须是 primary、all、索引数字或字符串。");
         }
 
         if (value is "primary" or "all")
@@ -1717,7 +1691,7 @@ public static partial class Program
         if (!int.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out int index) ||
             index < 0 || index >= screenCount)
         {
-            throw new CliUsageException($"{step.Context}: screen 取值无效（可用 0-{screenCount - 1}、primary 或 all）。");
+            throw new ChainUsageException($"{step.Context}: screen 取值无效（可用 0-{screenCount - 1}、primary 或 all）。");
         }
 
         return index.ToString(CultureInfo.InvariantCulture);
@@ -1745,7 +1719,7 @@ public static partial class Program
             return new ImageRegion(x, y, width, height);
         }
 
-        throw new CliUsageException($"{step.Context}: region 必须是 \"x,y,w,h\" 字符串或 {{x,y,width,height}} 对象。");
+        throw new ChainUsageException($"{step.Context}: region 必须是 \"x,y,w,h\" 字符串或 {{x,y,width,height}} 对象。");
     }
 
     private static ElementDetectionOptions BuildElementOptionsFromStep(StepArgs step, AppSettings settings)
@@ -1756,7 +1730,7 @@ public static partial class Program
             backend = backend.Trim().ToLowerInvariant();
             if (backend is not ("auto" or "cpu" or "directml"))
             {
-                throw new CliUsageException($"{step.Context}: backend 只能是 auto、cpu 或 directml。");
+                throw new ChainUsageException($"{step.Context}: backend 只能是 auto、cpu 或 directml。");
             }
         }
 
@@ -1766,7 +1740,7 @@ public static partial class Program
         int? inputSize = step.GetInt("inputSize", 320, 1280);
         if (inputSize.HasValue && inputSize.Value % 32 != 0)
         {
-            throw new CliUsageException($"{step.Context}: inputSize 必须是 32 的倍数。");
+            throw new ChainUsageException($"{step.Context}: inputSize 必须是 32 的倍数。");
         }
 
         return new ElementDetectionOptions
@@ -1808,7 +1782,7 @@ public static partial class Program
         bool hasElement = !string.IsNullOrWhiteSpace(elementNeedle);
         if (!hasWindow && !hasText && !hasElement)
         {
-            throw new CliUsageException($"{step.Context}: wait-for 至少需要窗口选择器、text 或 elementLabel 之一。");
+            throw new ChainUsageException($"{step.Context}: wait-for 至少需要窗口选择器、text 或 elementLabel 之一。");
         }
 
         int timeout = step.GetInt("timeout", 0, 600000) ?? 10000;
@@ -1856,8 +1830,8 @@ public static partial class Program
                 if (hasElement)
                 {
                     (ElementDetectionData elements, OcrResultData ocr) = await elementService!.DetectWithOcrAsync(
-                        "cli", frame, settings,
-                        ct => OcrService.RecognizeAsync("cli", frame, language, settings, ct),
+                        "mcp", frame, settings,
+                        ct => OcrService.RecognizeAsync("mcp", frame, language, settings, ct),
                         elementOptions, token).ConfigureAwait(false);
                     if (hasText)
                     {
@@ -1875,7 +1849,7 @@ public static partial class Program
                 else
                 {
                     OcrResultData ocr = await OcrService.RecognizeAsync(
-                        "cli", frame, language, settings, token).ConfigureAwait(false);
+                        "mcp", frame, language, settings, token).ConfigureAwait(false);
                     textPresent = NormalizeMatchText(ocr.Text).Contains(NormalizeMatchText(textNeedle));
                 }
             }
@@ -1938,7 +1912,7 @@ public static partial class Program
             catch (Exception ex) when (ex is ArgumentException or NotSupportedException or
                                            PathTooLongException or System.Security.SecurityException)
             {
-                throw new CliUsageException($"{step.Context}: model 路径无效：{ex.Message}");
+                throw new ChainUsageException($"{step.Context}: model 路径无效：{ex.Message}");
             }
         }
 
@@ -1958,7 +1932,7 @@ public static partial class Program
                     or "v5-mobile" or "v5-server" or "v6-small"
                     or "pp-ocrv5-mobile" or "pp-ocrv5-server" or "pp-ocrv6-small"))
             {
-                throw new CliUsageException(
+                throw new ChainUsageException(
                     $"{step.Context}: ocrModelTier 只能是 small（PP-OCRv6 small）、mobile（PP-OCRv5 mobile）或 server（PP-OCRv5 server）。");
             }
 
@@ -1990,7 +1964,7 @@ public static partial class Program
             backend = backend.Trim().ToLowerInvariant();
             if (backend is not ("auto" or "cpu" or "directml"))
             {
-                throw new CliUsageException($"{step.Context}: backend 只能是 auto、cpu 或 directml。");
+                throw new ChainUsageException($"{step.Context}: backend 只能是 auto、cpu 或 directml。");
             }
 
             settings.ElementDetectionBackend = backend;
@@ -2005,7 +1979,7 @@ public static partial class Program
         {
             if (inputSize.Value % 32 != 0)
             {
-                throw new CliUsageException($"{step.Context}: inputSize 必须是 32 的倍数。");
+                throw new ChainUsageException($"{step.Context}: inputSize 必须是 32 的倍数。");
             }
 
             settings.ElementInputSize = inputSize.Value;
@@ -2038,7 +2012,7 @@ public static partial class Program
         ImageRegion? region = ParseRegionElement(step);
         if (fullscreen && region is not null)
         {
-            throw new CliUsageException($"{step.Context}: fullscreen 不能与 region 同时使用。");
+            throw new ChainUsageException($"{step.Context}: fullscreen 不能与 region 同时使用。");
         }
 
         if (fullscreen)
@@ -2055,12 +2029,12 @@ public static partial class Program
         {
             if (hasWindow)
             {
-                throw new CliUsageException($"{step.Context}: image 不能与窗口选择器同时使用。");
+                throw new ChainUsageException($"{step.Context}: image 不能与窗口选择器同时使用。");
             }
 
             if (fullscreen)
             {
-                throw new CliUsageException($"{step.Context}: image 不能与 fullscreen 同时使用。");
+                throw new ChainUsageException($"{step.Context}: image 不能与 fullscreen 同时使用。");
             }
 
             try
@@ -2070,14 +2044,14 @@ public static partial class Program
             catch (Exception ex) when (ex is ArgumentException or NotSupportedException or
                                            PathTooLongException or System.Security.SecurityException)
             {
-                throw new CliUsageException($"{step.Context}: image 路径无效：{ex.Message}");
+                throw new ChainUsageException($"{step.Context}: image 路径无效：{ex.Message}");
             }
         }
 
         string windowCapture = (step.GetString("windowCapture", "window-capture") ?? "screen").Trim().ToLowerInvariant();
         if (windowCapture is not ("screen" or "print"))
         {
-            throw new CliUsageException($"{step.Context}: windowCapture 只能是 screen 或 print。");
+            throw new ChainUsageException($"{step.Context}: windowCapture 只能是 screen 或 print。");
         }
 
         string screenSelection = hasWindow || imagePath is not null ? "primary" : ResolveScreenSelection(step);
@@ -2254,7 +2228,7 @@ public static partial class Program
         string matchMode = (step.GetString("matchMode", "match-mode") ?? "contains").Trim().ToLowerInvariant();
         if (matchMode is not ("contains" or "exact" or "regex"))
         {
-            throw new CliUsageException($"{step.Context}: matchMode 只能是 contains、exact 或 regex。");
+            throw new ChainUsageException($"{step.Context}: matchMode 只能是 contains、exact 或 regex。");
         }
 
         bool ignoreCase = step.GetBool("ignoreCase", true);
@@ -2320,7 +2294,7 @@ public static partial class Program
             !string.IsNullOrWhiteSpace(type);
         if (requireFilter && !hasFilter)
         {
-            throw new CliUsageException($"{step.Context}: find-element 至少需要 label、text 或 type 之一。");
+            throw new ChainUsageException($"{step.Context}: find-element 至少需要 label、text 或 type 之一。");
         }
 
         ElementDetectionOptions elementOptions = BuildElementOptionsFromStep(step, settings);
@@ -2448,7 +2422,7 @@ public static partial class Program
 
         if (noFusion && ocrFlag)
         {
-            throw new CliUsageException($"{step.Context}: fusion:false/noFusion 不能与 ocr:true 同时使用。");
+            throw new ChainUsageException($"{step.Context}: fusion:false/noFusion 不能与 ocr:true 同时使用。");
         }
 
         ElementDetectionOptions elementOptions = BuildElementOptionsFromStep(step, settings);
@@ -2520,7 +2494,7 @@ public static partial class Program
 
         if (mode is not ("all" or "windows" or "env"))
         {
-            throw new CliUsageException($"{step.Context}: observe mode 只能是 all、windows 或 env。");
+            throw new ChainUsageException($"{step.Context}: observe mode 只能是 all、windows 或 env。");
         }
 
         if (mode == "env")
@@ -2680,7 +2654,7 @@ public static partial class Program
         string operation = (step.GetString("operation") ?? string.Empty).Trim().ToLowerInvariant();
         if (operation is not ("write" or "mkdir" or "rename" or "delete"))
         {
-            throw new CliUsageException(
+            throw new ChainUsageException(
                 $"{step.Context}: file operation 只能是 write、mkdir、rename 或 delete。");
         }
 
@@ -2821,7 +2795,7 @@ public static partial class Program
         string mode = (step.GetString("mode") ?? "create").Trim().ToLowerInvariant();
         if (mode is not ("create" or "overwrite" or "append"))
         {
-            throw new CliUsageException($"{step.Context}: file write mode 只能是 create、overwrite 或 append。");
+            throw new ChainUsageException($"{step.Context}: file write mode 只能是 create、overwrite 或 append。");
         }
 
         if (Directory.Exists(path))
@@ -2925,7 +2899,7 @@ public static partial class Program
         string trimmed = (rawPath ?? string.Empty).Trim().Trim('"');
         if (trimmed.Length == 0)
         {
-            throw new CliUsageException($"{context}: 文件路径不能为空。");
+            throw new ChainUsageException($"{context}: 文件路径不能为空。");
         }
 
         string fullPath;
@@ -2936,7 +2910,7 @@ public static partial class Program
         catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException or
                                        System.Security.SecurityException)
         {
-            throw new CliUsageException($"{context}: 路径无效：{ex.Message}");
+            throw new ChainUsageException($"{context}: 路径无效：{ex.Message}");
         }
 
         string root = Path.GetPathRoot(fullPath) ?? string.Empty;
@@ -3062,7 +3036,7 @@ public static partial class Program
             "utf16" or "utf-16" or "utf16le" or "utf-16le" or "unicode" => "utf-16le",
             "utf16be" or "utf-16be" => "utf-16be",
             "ascii" => "ascii",
-            _ => throw new CliUsageException($"不支持的文本编码：{value}（可选 utf-8、utf-8-bom、utf-16le、utf-16be、ascii）。"),
+            _ => throw new ChainUsageException($"不支持的文本编码：{value}（可选 utf-8、utf-8-bom、utf-16le、utf-16be、ascii）。"),
         };
     }
 
@@ -3092,10 +3066,12 @@ public static partial class Program
         }
 
         string? cacheDirectory = null;
+        string? cacheDatabase = null;
         string? cacheError = null;
         try
         {
             cacheDirectory = ElementDetectionService.ResolveElementCacheDirectory(settings);
+            cacheDatabase = ElementDetectionService.ResolveElementCacheDatabasePath(settings);
         }
         catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException or
                                        System.Security.SecurityException)
@@ -3114,7 +3090,7 @@ public static partial class Program
         var info = new JsonObject
         {
             ["evaluated"] = true,
-            ["version"] = CliVersion(),
+            ["version"] = McpVersion.Current,
             ["secureDesktop"] = InputAutomationService.IsSecureDesktopActive(),
             ["foregroundWindow"] = foreground is null ? null : WindowToNode(foreground),
             ["ocrLanguages"] = new JsonArray(OcrService.GetAvailableLanguages()
@@ -3153,6 +3129,7 @@ public static partial class Program
             ["elementMaxDetections"] = settings.ElementMaxDetections,
             ["elementCacheEnabled"] = settings.ElementCacheEnabled,
             ["elementCacheDirectory"] = cacheDirectory,
+            ["elementCacheDatabase"] = cacheDatabase,
             ["elementCacheDefaultDirectory"] = ElementDetectionService.DefaultElementCacheDirectory,
             ["elementCacheMaxFiles"] = settings.ElementCacheMaxFiles,
             ["ocrEngine"] = ocrModels?.Version ?? OcrService.GetModelVersionForTier(settings.OcrModelTier),
@@ -3171,6 +3148,7 @@ public static partial class Program
             ["ocrCacheEnabled"] = settings.OcrCacheEnabled,
             ["ocrCacheMaxFiles"] = settings.OcrCacheMaxFiles,
             ["ocrCacheDirectory"] = cacheDirectory is null ? null : OcrService.GetOcrCacheDirectory(settings),
+            ["ocrCacheDatabase"] = cacheDatabase,
         };
         if (cacheError is not null)
         {
@@ -3184,7 +3162,7 @@ public static partial class Program
     {
         if (!int.TryParse(raw.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out int value))
         {
-            throw new CliUsageException($"参数 {name} 必须是整数。");
+            throw new ChainUsageException($"参数 {name} 必须是整数。");
         }
 
         return value;

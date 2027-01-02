@@ -1,4 +1,3 @@
-using LingoCli;
 using LingoControl.App;
 using LingoControl.Core;
 
@@ -24,7 +23,7 @@ public sealed class McpChainBridge : IDisposable
         try
         {
             _settings = settings.Clone();
-            McpSettingsStore.ApplyCliSettings(_settings);
+            McpSettingsStore.ApplySettings(_settings);
         }
         finally
         {
@@ -39,41 +38,77 @@ public sealed class McpChainBridge : IDisposable
     public async Task WarmupAsync(CancellationToken cancellationToken = default)
     {
         McpSettings snapshot;
-        AppSettings cli;
+        AppSettings effective;
         await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
             snapshot = _settings.Clone();
             McpSettingsStore.ConfigureDataDirectory(snapshot);
-            cli = McpSettingsStore.BuildEffectiveCliSettings(snapshot);
+            effective = McpSettingsStore.BuildEffectiveSettings(snapshot);
         }
         finally
         {
             _gate.Release();
         }
 
-        await OcrService.WarmupAsync(cli, cancellationToken).ConfigureAwait(false);
+        await OcrService.WarmupAsync(effective, cancellationToken).ConfigureAwait(false);
     }
 
     public async Task<ChainJsonResult> RunAsync(string jsonText, CancellationToken cancellationToken = default)
     {
         await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        var started = DateTime.Now;
         try
         {
             McpSettingsStore.ConfigureDataDirectory(_settings);
+            ChainJsonResult result;
             try
             {
-                return await LingoCli.Program.RunChainJsonAsync(
+                result = await ActionChainRuntime.RunChainJsonAsync(
                     jsonText, cancellationToken, _elementService).ConfigureAwait(false);
             }
             finally
             {
                 McpSettingsStore.ConfigureDataDirectory(_settings);
             }
+
+            LogChainResult(started, result.Ok, null);
+            return result;
+        }
+        catch (OperationCanceledException)
+        {
+            LogChainResult(started, ok: false, "已取消");
+            throw;
+        }
+        catch (Exception ex)
+        {
+            LogChainResult(started, ok: false, ex.Message);
+            throw;
         }
         finally
         {
             _gate.Release();
+        }
+    }
+
+    private static void LogChainResult(DateTime started, bool ok, string? error)
+    {
+        try
+        {
+            double seconds = (DateTime.Now - started).TotalSeconds;
+            string duration = seconds.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture);
+            if (ok)
+            {
+                AppDbLog.Info("chain", "动作链执行成功，耗时 " + duration + " 秒。");
+            }
+            else
+            {
+                AppDbLog.Error("chain", "动作链执行失败（耗时 " + duration + " 秒）：" + (error ?? "未知错误"));
+            }
+        }
+        catch
+        {
+            // logging must never break execution
         }
     }
 

@@ -29,7 +29,7 @@ public sealed record ClipboardContent
     public required IReadOnlyList<string> Files { get; init; }
 }
 
-/// <summary>Low-level Windows mouse/keyboard/window/clipboard input used by the CLI GUI automation commands.</summary>
+/// <summary>Low-level Windows mouse/keyboard/window/clipboard input used by GUI automation actions.</summary>
 public static class InputAutomationService
 {
     private const uint InputMouse = 0;

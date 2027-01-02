@@ -30,6 +30,8 @@ public sealed class AgentConfig
 
     public int ArtifactRetentionDays { get; set; } = 30;
 
+    public string Proxy { get; set; } = string.Empty;
+
     public AgentConfig Clone()
     {
         return new AgentConfig
@@ -46,6 +48,7 @@ public sealed class AgentConfig
             LoopGuardEnabled = LoopGuardEnabled,
             ConfirmSensitiveActions = ConfirmSensitiveActions,
             ArtifactRetentionDays = ArtifactRetentionDays,
+            Proxy = Proxy,
         };
     }
 }

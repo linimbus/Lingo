@@ -2,21 +2,15 @@ using System.Text.Json.Nodes;
 using LingoControl.App;
 using LingoControl.Core;
 
-namespace LingoCli;
+namespace LingoMcp;
 
-/// <summary>Result of running a unified JSON action chain through the public API.</summary>
+/// <summary>Result of running a unified JSON action chain through the public runtime API.</summary>
 public sealed record ChainJsonResult(bool Ok, int ExitCode, string Json);
 
-public static partial class Program
+public static partial class ActionChainRuntime
 {
-    /// <summary>Returns the CLI/MCP product version.</summary>
-    public static string GetCliVersion()
-    {
-        return CliVersion();
-    }
-
     /// <summary>
-    /// Runs a unified JSON action chain with the exact same input/output contract as lingo-cli.
+    /// Runs a unified JSON action chain and returns the serialized JSON result plus exit code.
     /// Console output is never written; callers receive the serialized JSON result and exit code.
     /// </summary>
     public static async Task<ChainJsonResult> RunChainJsonAsync(
@@ -32,7 +26,7 @@ public static partial class Program
                 execution.Compact ? JsonDefaults.Compact : JsonDefaults.Options);
             return new ChainJsonResult(ok, ok ? 0 : 1, json);
         }
-        catch (CliUsageException ex)
+        catch (ChainUsageException ex)
         {
             return new ChainJsonResult(false, 2, BuildChainErrorJson(ex.Message, 2, usageError: true));
         }

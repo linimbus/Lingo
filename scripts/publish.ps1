@@ -1,19 +1,27 @@
-# Build and package the standalone OCR / element-detection CLI, MCP server, desktop Agent and model pack.
+# Build and package the Lingo MCP server, desktop Agent and model pack.
 # Default output:
-#   publish\lingo-cli-<version>.zip              (+ .sha256)
 #   publish\lingo-mcp-<version>.zip              (+ .sha256)
 #   publish\lingo-agent-<version>.zip            (+ .sha256)
 #   publish\lingo-models-<version>.zip           (+ .sha256)
 #   publish\lingo-models-<version>.sha256.json   (per-file SHA256 manifest for auto-update)
-# The CLI, MCP and Agent zips contain the .NET runtime dependencies but NEVER the large model file;
+# The MCP and Agent zips contain the .NET runtime dependencies but NEVER the large model file;
 # the model files are shipped in the separate models zip.
 #
 # Usage:
-#   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\publish-cli.ps1
-#   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\publish-cli.ps1 -Version 1.7.0
-#   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\publish-cli.ps1 -CpuOnly
-#   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\publish-cli.ps1 -SkipModels
-#   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\publish-cli.ps1 -SkipCli
+#   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\publish.ps1
+#   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\publish.ps1 -Version 1.7.2
+#   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\publish.ps1 -CpuOnly
+#   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\publish.ps1 -SkipModels
+#   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\publish.ps1 -FrameworkDependent
+#   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\publish.ps1 -MultiFile
+#
+# By default both the MCP and Agent packages are published as self-contained single-file
+# executables: each zip contains exactly one exe (lingo-mcp.exe / lingo-agent.exe) that bundles
+# the .NET 10 runtime, the Windows Desktop runtime, every dependency DLL and native library.
+# The exe extracts bundled native libraries to a temp folder on first launch; the target machine
+# does not need the .NET 10 Desktop / ASP.NET Core runtime installed.
+# Pass -FrameworkDependent to produce smaller packages that require the shared runtimes instead.
+# Pass -MultiFile to publish the older loose-file layout (exe plus runtime DLLs side by side).
 #
 # NOTE: keep this file ASCII-only; Windows PowerShell 5.1 reads BOM-less scripts as ANSI.
 param(
@@ -21,10 +29,10 @@ param(
     [ValidateSet("Release", "Debug")]
     [string]$Config = "Release",
     [string]$Runtime = "win-x64",
-    [switch]$SelfContained,
+    [switch]$FrameworkDependent,
+    [switch]$MultiFile,
     [switch]$CpuOnly,
     [switch]$DirectML,
-    [switch]$SkipCli,
     [switch]$SkipMcp,
     [switch]$SkipAgent,
     [switch]$SkipModels,
@@ -34,10 +42,8 @@ param(
 $ErrorActionPreference = "Stop"
 $ProgressPreference = "SilentlyContinue"
 $root = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
-$project = Join-Path $root "src\Lingo.csproj"
 $mcpProject = Join-Path $root "src\Mcp\Lingo.Mcp.csproj"
 $agentProject = Join-Path $root "agent\Lingo.Agent.csproj"
-$skillFile = Join-Path $root "src\SKILL.md"
 $modelSourceDir = Join-Path $root "models"
 $modelFiles = @(
     "icon_detect_v3.onnx",
@@ -64,13 +70,13 @@ function Invoke-Native {
     if ($LASTEXITCODE -ne 0) { throw "$What failed (exit code $LASTEXITCODE)" }
 }
 
-if ($SkipCli -and $SkipMcp -and $SkipAgent -and $SkipModels) {
-    throw "Nothing to publish: -SkipCli, -SkipMcp, -SkipAgent and -SkipModels were all specified."
+if ($SkipMcp -and $SkipAgent -and $SkipModels) {
+    throw "Nothing to publish: -SkipMcp, -SkipAgent and -SkipModels were all specified."
 }
 
 if ([string]::IsNullOrWhiteSpace($Version)) {
-    $m = Select-String -Path $project -Pattern "<Version>\s*([^<]+?)\s*</Version>" | Select-Object -First 1
-    if (-not $m) { throw "Could not read <Version> from $project; pass -Version explicitly." }
+    $m = Select-String -Path $mcpProject -Pattern "<Version>\s*([^<]+?)\s*</Version>" | Select-Object -First 1
+    if (-not $m) { throw "Could not read <Version> from $mcpProject; pass -Version explicitly." }
     $Version = $m.Matches[0].Groups[1].Value
 }
 if ($Version -notmatch '^[0-9]+\.[0-9]+\.[0-9]+(\.[0-9]+)?(-[0-9A-Za-z.-]+)?$') {
@@ -78,7 +84,6 @@ if ($Version -notmatch '^[0-9]+\.[0-9]+\.[0-9]+(\.[0-9]+)?(-[0-9A-Za-z.-]+)?$') 
 }
 $numericVersion = ($Version -split '-', 2)[0]
 
-if (-not (Test-Path $skillFile)) { throw "SKILL.md is missing: $skillFile" }
 if ([string]::IsNullOrWhiteSpace($OutputDir)) { $OutputDir = Join-Path $root "publish" }
 
 if (-not $SkipModels) {
@@ -90,17 +95,13 @@ if (-not $SkipModels) {
     }
 }
 
-$packageName = "lingo-cli-$Version"
 $mcpPackageName = "lingo-mcp-$Version"
 $agentPackageName = "lingo-agent-$Version"
 $modelPackageName = "lingo-models-$Version"
-$stageRoot = Join-Path $root "build\publish-stage-cli"
-$stageDir = Join-Path $stageRoot $packageName
+$stageRoot = Join-Path $root "build\publish-stage"
 $mcpStageDir = Join-Path $stageRoot $mcpPackageName
 $agentStageDir = Join-Path $stageRoot $agentPackageName
 $modelStageDir = Join-Path $stageRoot $modelPackageName
-$zipPath = Join-Path $OutputDir "$packageName.zip"
-$hashPath = "$zipPath.sha256"
 $mcpZipPath = Join-Path $OutputDir "$mcpPackageName.zip"
 $mcpHashPath = "$mcpZipPath.sha256"
 $agentZipPath = Join-Path $OutputDir "$agentPackageName.zip"
@@ -110,98 +111,15 @@ $modelHashPath = "$modelZipPath.sha256"
 $modelManifestPath = Join-Path $OutputDir "$modelPackageName.sha256.json"
 
 Write-Host "=============================================================="
-Write-Host " LINGO CLI, MCP & AGENT - publish $Version ($Config, $Runtime)"
+Write-Host " LINGO MCP & AGENT - publish $Version ($Config, $Runtime)"
 Write-Host "=============================================================="
 
 # Remove only the staging folders that will be rebuilt, so another running component
 # (for example lingo-mcp.exe launched from its staging folder) does not block an unrelated build.
-foreach ($stage in @($stageDir, $mcpStageDir, $agentStageDir, $modelStageDir)) {
+foreach ($stage in @($mcpStageDir, $agentStageDir, $modelStageDir)) {
     if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
 }
 New-Item -ItemType Directory -Path $OutputDir -Force | Out-Null
-
-$zipHash = $null
-$zipInfo = $null
-$entryCount = 0
-if (-not $SkipCli) {
-    New-Item -ItemType Directory -Path $stageDir -Force | Out-Null
-
-    Write-Host "[cli] publishing lingo-cli $Version..."
-    $publishArgs = @(
-        "publish", $project,
-        "-c", $Config,
-        "-r", $Runtime,
-        "--nologo",
-        "-o", $stageDir,
-        "-p:Version=$Version",
-        "-p:AssemblyVersion=$numericVersion",
-        "-p:FileVersion=$numericVersion",
-        "-p:InformationalVersion=$Version",
-        "-p:DebugType=embedded",
-        "-p:DebugSymbols=false"
-    )
-    if ($SelfContained) {
-        $publishArgs += "--self-contained"; $publishArgs += "true"
-    } else {
-        $publishArgs += "--self-contained"; $publishArgs += "false"
-    }
-    if ($CpuOnly) {
-        $publishArgs += "-p:UseDirectML=false"
-    } else {
-        $publishArgs += "-p:UseDirectML=true"
-    }
-    Invoke-Native -Exe "dotnet" -Arguments $publishArgs -What "dotnet publish CLI"
-
-    # Remove files that belong to model packaging rather than the CLI zip.
-    $removeDirs = @("Models")
-    foreach ($dir in $removeDirs) {
-        $p = Join-Path $stageDir $dir
-        if (Test-Path $p) { Remove-Item -Recurse -Force $p }
-    }
-    Get-ChildItem -Path $stageDir -File -ErrorAction SilentlyContinue |
-        Where-Object { $_.Extension -ieq ".pdb" -or $_.Extension -ieq ".lib" -or $_.Name -ieq "DirectML.Debug.dll" } |
-        ForEach-Object { Remove-Item -Force $_.FullName }
-
-    # Always ship the skill document at the zip root next to the executable.
-    Copy-Item -Path $skillFile -Destination (Join-Path $stageDir "SKILL.md") -Force
-
-    $required = @(
-        "lingo-cli.exe", "lingo-cli.dll", "SKILL.md",
-        "Microsoft.ML.OnnxRuntime.dll", "onnxruntime.dll",
-        "Microsoft.Windows.SDK.NET.dll", "WinRT.Runtime.dll"
-    )
-    foreach ($name in $required) {
-        $p = Join-Path $stageDir $name
-        if (-not (Test-Path $p)) { throw "CLI publish is missing $name ($p)" }
-    }
-    if (Test-Path (Join-Path $stageDir "Models")) {
-        throw "CLI publish unexpectedly contains a Models folder."
-    }
-
-    if (Test-Path $zipPath) { Remove-Item -Force $zipPath }
-    Write-Host "[zip] creating $zipPath ..."
-    Compress-Archive -Path $stageDir -DestinationPath $zipPath -CompressionLevel Optimal -Force
-    if (-not (Test-Path $zipPath)) { throw "CLI zip was not created: $zipPath" }
-
-    $zipHash = (Get-FileHash -Algorithm SHA256 -Path $zipPath).Hash
-    [System.IO.File]::WriteAllText(
-        $hashPath,
-        ("{0}  {1}`n" -f $zipHash.ToLowerInvariant(), (Split-Path $zipPath -Leaf)),
-        [System.Text.Encoding]::ASCII)
-
-    Add-Type -AssemblyName System.IO.Compression.FileSystem
-    $archive = [System.IO.Compression.ZipFile]::OpenRead($zipPath)
-    try {
-        $entryCount = $archive.Entries.Count
-        $skillEntry = $archive.Entries | Where-Object { $_.FullName -match '(^|[\\/])SKILL\.md$' }
-        if (-not $skillEntry) { throw "CLI zip is missing SKILL.md" }
-        $modelEntry = $archive.Entries | Where-Object { $_.FullName -match '\.onnx$' }
-        if ($modelEntry) { throw "CLI zip must not contain model files: $($modelEntry.FullName)" }
-    } finally {
-        $archive.Dispose()
-    }
-    $zipInfo = Get-Item $zipPath
-}
 
 $mcpZipHash = $null
 $mcpZipInfo = $null
@@ -224,15 +142,20 @@ if (-not $SkipMcp) {
         "-p:DebugType=embedded",
         "-p:DebugSymbols=false"
     )
-    if ($SelfContained) {
-        $mcpPublishArgs += "--self-contained"; $mcpPublishArgs += "true"
-    } else {
+    if ($FrameworkDependent) {
         $mcpPublishArgs += "--self-contained"; $mcpPublishArgs += "false"
+    } else {
+        $mcpPublishArgs += "--self-contained"; $mcpPublishArgs += "true"
     }
     if ($CpuOnly) {
         $mcpPublishArgs += "-p:UseDirectML=false"
     } else {
         $mcpPublishArgs += "-p:UseDirectML=true"
+    }
+    if (-not $MultiFile) {
+        $mcpPublishArgs += "-p:PublishSingleFile=true"
+        $mcpPublishArgs += "-p:IncludeNativeLibrariesForSelfExtract=true"
+        $mcpPublishArgs += "-p:EnableCompressionInSingleFile=true"
     }
     Invoke-Native -Exe "dotnet" -Arguments $mcpPublishArgs -What "dotnet publish MCP"
 
@@ -246,25 +169,33 @@ if (-not $SkipMcp) {
         Where-Object { $_.Extension -ieq ".pdb" -or $_.Extension -ieq ".lib" -or $_.Name -ieq "DirectML.Debug.dll" } |
         ForEach-Object { Remove-Item -Force $_.FullName }
 
-    # Keep the MCP zip self-contained with its own apphost; the CLI shim is not needed here.
-    foreach ($optional in @("lingo-cli.exe", "lingo-cli.runtimeconfig.json")) {
-        $p = Join-Path $mcpStageDir $optional
-        if (Test-Path $p) { Remove-Item -Force $p }
-    }
-    Copy-Item -Path $skillFile -Destination (Join-Path $mcpStageDir "SKILL.md") -Force
-
-    $mcpRequired = @(
-        "lingo-mcp.exe", "lingo-mcp.dll", "lingo-cli.dll", "SKILL.md",
-        "app.ico", "app.png", "app-update.ico", "app-update.png",
-        "Microsoft.ML.OnnxRuntime.dll", "onnxruntime.dll",
-        "Microsoft.Windows.SDK.NET.dll", "WinRT.Runtime.dll"
-    )
-    foreach ($name in $mcpRequired) {
-        $p = Join-Path $mcpStageDir $name
-        if (-not (Test-Path $p)) { throw "MCP publish is missing $name ($p)" }
-    }
     if (Test-Path (Join-Path $mcpStageDir "Models")) {
         throw "MCP publish unexpectedly contains a Models folder."
+    }
+    if ($MultiFile) {
+        $mcpRequired = @(
+            "lingo-mcp.exe", "lingo-mcp.dll",
+            "Microsoft.ML.OnnxRuntime.dll", "onnxruntime.dll",
+            "Microsoft.Windows.SDK.NET.dll", "WinRT.Runtime.dll"
+        )
+        foreach ($name in $mcpRequired) {
+            $p = Join-Path $mcpStageDir $name
+            if (-not (Test-Path $p)) { throw "MCP publish is missing $name ($p)" }
+        }
+        if (-not $FrameworkDependent) {
+            foreach ($runtimeFile in @("coreclr.dll", "hostfxr.dll", "System.Private.CoreLib.dll")) {
+                if (-not (Test-Path (Join-Path $mcpStageDir $runtimeFile))) {
+                    throw "MCP self-contained publish is missing bundled runtime file $runtimeFile"
+                }
+            }
+        }
+    } else {
+        $mcpExePath = Join-Path $mcpStageDir "lingo-mcp.exe"
+        if (-not (Test-Path $mcpExePath)) { throw "MCP single-file publish is missing lingo-mcp.exe ($mcpExePath)" }
+        $mcpLoose = @(Get-ChildItem -Path $mcpStageDir -File -Recurse | Where-Object { $_.Name -ine "lingo-mcp.exe" })
+        if ($mcpLoose.Count -gt 0) {
+            throw ("MCP single-file publish contains unexpected loose files: " + (($mcpLoose | ForEach-Object { $_.Name }) -join ", "))
+        }
     }
 
     if (Test-Path $mcpZipPath) { Remove-Item -Force $mcpZipPath }
@@ -286,6 +217,12 @@ if (-not $SkipMcp) {
         if (-not $exeEntry) { throw "MCP zip is missing lingo-mcp.exe" }
         $modelEntry = $mcpArchive.Entries | Where-Object { $_.FullName -match '\.onnx$' }
         if ($modelEntry) { throw "MCP zip must not contain model files: $($modelEntry.FullName)" }
+        if (-not $MultiFile) {
+            $nonExe = @($mcpArchive.Entries | Where-Object { $_.FullName -notmatch '(^|[\\/])lingo-mcp\.exe$' })
+            if ($nonExe.Count -gt 0) {
+                throw ("MCP single-file zip must contain only lingo-mcp.exe, found: " + (($nonExe | ForEach-Object { $_.FullName }) -join ", "))
+            }
+        }
     } finally {
         $mcpArchive.Dispose()
     }
@@ -313,10 +250,15 @@ if (-not $SkipAgent) {
         "-p:DebugType=embedded",
         "-p:DebugSymbols=false"
     )
-    if ($SelfContained) {
-        $agentPublishArgs += "--self-contained"; $agentPublishArgs += "true"
-    } else {
+    if ($FrameworkDependent) {
         $agentPublishArgs += "--self-contained"; $agentPublishArgs += "false"
+    } else {
+        $agentPublishArgs += "--self-contained"; $agentPublishArgs += "true"
+    }
+    if (-not $MultiFile) {
+        $agentPublishArgs += "-p:PublishSingleFile=true"
+        $agentPublishArgs += "-p:IncludeNativeLibrariesForSelfExtract=true"
+        $agentPublishArgs += "-p:EnableCompressionInSingleFile=true"
     }
     Invoke-Native -Exe "dotnet" -Arguments $agentPublishArgs -What "dotnet publish Agent"
 
@@ -327,10 +269,22 @@ if (-not $SkipAgent) {
         Remove-Item -Recurse -Force (Join-Path $agentStageDir "Models")
     }
 
-    $agentRequired = @("lingo-agent.exe", "lingo-agent.dll", "README.md", "app.ico", "app.png")
-    foreach ($name in $agentRequired) {
-        $p = Join-Path $agentStageDir $name
-        if (-not (Test-Path $p)) { throw "Agent publish is missing $name ($p)" }
+    if ($MultiFile) {
+        $agentRequired = @("lingo-agent.exe", "lingo-agent.dll")
+        if (-not $FrameworkDependent) {
+            $agentRequired += @("coreclr.dll", "hostfxr.dll", "System.Private.CoreLib.dll")
+        }
+        foreach ($name in $agentRequired) {
+            $p = Join-Path $agentStageDir $name
+            if (-not (Test-Path $p)) { throw "Agent publish is missing $name ($p)" }
+        }
+    } else {
+        $agentExePath = Join-Path $agentStageDir "lingo-agent.exe"
+        if (-not (Test-Path $agentExePath)) { throw "Agent single-file publish is missing lingo-agent.exe ($agentExePath)" }
+        $agentLoose = @(Get-ChildItem -Path $agentStageDir -File -Recurse | Where-Object { $_.Name -ine "lingo-agent.exe" })
+        if ($agentLoose.Count -gt 0) {
+            throw ("Agent single-file publish contains unexpected loose files: " + (($agentLoose | ForEach-Object { $_.Name }) -join ", "))
+        }
     }
 
     if (Test-Path $agentZipPath) { Remove-Item -Force $agentZipPath }
@@ -352,6 +306,12 @@ if (-not $SkipAgent) {
         if (-not $exeEntry) { throw "Agent zip is missing lingo-agent.exe" }
         $modelEntry = $agentArchive.Entries | Where-Object { $_.FullName -match '\.onnx$' }
         if ($modelEntry) { throw "Agent zip must not contain model files: $($modelEntry.FullName)" }
+        if (-not $MultiFile) {
+            $nonExe = @($agentArchive.Entries | Where-Object { $_.FullName -notmatch '(^|[\\/])lingo-agent\.exe$' })
+            if ($nonExe.Count -gt 0) {
+                throw ("Agent single-file zip must contain only lingo-agent.exe, found: " + (($nonExe | ForEach-Object { $_.FullName }) -join ", "))
+            }
+        }
     } finally {
         $agentArchive.Dispose()
     }
@@ -422,15 +382,7 @@ if (-not $SkipModels) {
 Write-Host ""
 Write-Host "Publish completed."
 Write-Host ("  Version        : {0}" -f $Version)
-Write-Host ("  Runtime        : {0}, {1}" -f $(if ($SelfContained) { "self-contained" } else { "framework-dependent (.NET 10 Desktop + ASP.NET Core runtime)" }), $(if ($CpuOnly) { "CPU-only ONNX Runtime" } else { "DirectML + CPU fallback ONNX Runtime" }))
-if (-not $SkipCli) {
-    Write-Host ("  CLI zip        : {0}" -f $zipInfo.FullName)
-    Write-Host ("  CLI zip size   : {0:N0} bytes, {1} entries" -f $zipInfo.Length, $entryCount)
-    Write-Host ("  CLI SHA256     : {0}" -f $zipHash.ToLowerInvariant())
-    Write-Host ("  CLI checksum   : {0}" -f $hashPath)
-} else {
-    Write-Host "  CLI zip        : skipped (-SkipCli)"
-}
+Write-Host ("  Runtime        : {0}, {1}, {2}" -f $(if ($FrameworkDependent) { "framework-dependent (.NET 10 Desktop + ASP.NET Core runtime)" } else { "self-contained (.NET 10 runtime bundled, no runtime required)" }), $(if ($CpuOnly) { "CPU-only ONNX Runtime" } else { "DirectML + CPU fallback ONNX Runtime" }), $(if ($MultiFile) { "multi-file layout" } else { "single-file exe" }))
 if (-not $SkipMcp) {
     Write-Host ("  MCP zip        : {0}" -f $mcpZipInfo.FullName)
     Write-Host ("  MCP zip size   : {0:N0} bytes, {1} entries" -f $mcpZipInfo.Length, $mcpEntryCount)
@@ -455,9 +407,6 @@ if (-not $SkipModels) {
     Write-Host ("  Model manifest : {0}" -f $modelManifestPath)
 } else {
     Write-Host "  Model zip      : skipped (-SkipModels)"
-}
-if (-not $SkipCli) {
-    Write-Host ("  Staging dir    : {0}" -f $stageDir)
 }
 if (-not $SkipMcp) {
     Write-Host ("  MCP staging    : {0}" -f $mcpStageDir)

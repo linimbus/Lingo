@@ -47,6 +47,9 @@ public sealed class McpSettings
 
     public bool AutoUpdate { get; set; } = true;
 
+    /// <summary>Optional http/https/socks5 proxy for software updates; empty means direct connection.</summary>
+    public string Proxy { get; set; } = string.Empty;
+
     public bool StartServerOnLaunch { get; set; } = true;
 
     public bool MinimizeToTray { get; set; } = true;
@@ -70,23 +73,43 @@ public sealed class McpSettings
             InferenceCacheIdleMinutes = InferenceCacheIdleMinutes,
             AutoStart = AutoStart,
             AutoUpdate = AutoUpdate,
+            Proxy = Proxy,
             StartServerOnLaunch = StartServerOnLaunch,
             MinimizeToTray = MinimizeToTray,
         };
     }
 }
 
-/// <summary>Loads/saves mcp.json and applies the shared data-directory and cache settings.</summary>
+/// <summary>Loads/saves the lingo-mcp configuration in SQLite and applies the shared data-directory and cache settings.</summary>
 public sealed class McpSettingsStore
 {
     private readonly object _sync = new();
 
     public McpSettingsStore(string? configPath = null)
     {
-        ConfigPath = ResolveConfigPath(configPath);
+        string resolved = ResolveConfigPath(configPath);
+        if (IsDatabasePath(resolved))
+        {
+            DatabasePath = Path.GetFullPath(resolved);
+            ConfigPath = Path.ChangeExtension(DatabasePath, ".json");
+        }
+        else
+        {
+            ConfigPath = resolved;
+            string directory = Path.GetDirectoryName(ConfigPath) ?? AppContext.BaseDirectory;
+            string stem = Path.GetFileNameWithoutExtension(ConfigPath);
+            string dbName = string.Equals(stem, "mcp", StringComparison.OrdinalIgnoreCase)
+                ? LingoDatabase.DatabaseFileName
+                : stem + ".db";
+            DatabasePath = Path.Combine(directory, dbName);
+        }
     }
 
+    /// <summary>Legacy JSON configuration path (imported once into the database, never written anymore).</summary>
     public string ConfigPath { get; }
+
+    /// <summary>SQLite database path holding the MCP configuration row.</summary>
+    public string DatabasePath { get; }
 
     public static string ResolveConfigPath(string? explicitPath = null)
     {
@@ -105,6 +128,14 @@ public sealed class McpSettingsStore
         return Path.Combine(appData, "LingoControl", "mcp.json");
     }
 
+    private static bool IsDatabasePath(string path)
+    {
+        string extension = Path.GetExtension(path);
+        return string.Equals(extension, ".db", StringComparison.OrdinalIgnoreCase) ||
+               string.Equals(extension, ".sqlite", StringComparison.OrdinalIgnoreCase) ||
+               string.Equals(extension, ".sqlite3", StringComparison.OrdinalIgnoreCase);
+    }
+
     public static string GenerateToken()
     {
         byte[] bytes = RandomNumberGenerator.GetBytes(32);
@@ -119,21 +150,48 @@ public sealed class McpSettingsStore
         lock (_sync)
         {
             McpSettings settings = new();
-            bool needsSave = !File.Exists(ConfigPath);
-            if (!needsSave)
+            bool needsSave = false;
+            string? storedJson = LingoDatabase.ReadSingletonJson(DatabasePath, LingoDatabase.McpConfigTable);
+
+            if (storedJson is not null)
             {
                 try
                 {
-                    McpSettings? loaded = JsonSerializer.Deserialize<McpSettings>(
-                        File.ReadAllText(ConfigPath, Encoding.UTF8), JsonDefaults.Options);
+                    McpSettings? loaded = JsonSerializer.Deserialize<McpSettings>(storedJson, JsonDefaults.Options);
                     if (loaded is not null)
                     {
                         settings = loaded;
                     }
+                    else
+                    {
+                        needsSave = true;
+                    }
                 }
                 catch
                 {
-                    // Invalid or unreadable config: fall back to defaults.
+                    // Invalid stored config: fall back to defaults.
+                    needsSave = true;
+                }
+            }
+            else
+            {
+                needsSave = true;
+                // One-time import of a legacy mcp.json configuration file.
+                if (File.Exists(ConfigPath))
+                {
+                    try
+                    {
+                        McpSettings? loaded = JsonSerializer.Deserialize<McpSettings>(
+                            File.ReadAllText(ConfigPath, Encoding.UTF8), JsonDefaults.Options);
+                        if (loaded is not null)
+                        {
+                            settings = loaded;
+                        }
+                    }
+                    catch
+                    {
+                        // Invalid or unreadable legacy config: fall back to defaults.
+                    }
                 }
             }
 
@@ -152,16 +210,8 @@ public sealed class McpSettingsStore
         lock (_sync)
         {
             Normalize(settings);
-            string? directory = Path.GetDirectoryName(ConfigPath);
-            if (!string.IsNullOrWhiteSpace(directory))
-            {
-                Directory.CreateDirectory(directory);
-            }
-
             string json = JsonSerializer.Serialize(settings, JsonDefaults.Options);
-            string temp = ConfigPath + ".tmp-" + Guid.NewGuid().ToString("N");
-            File.WriteAllText(temp, json + Environment.NewLine, new UTF8Encoding(false));
-            File.Move(temp, ConfigPath, true);
+            LingoDatabase.WriteSingletonJson(DatabasePath, LingoDatabase.McpConfigTable, json);
         }
     }
 
@@ -273,17 +323,29 @@ public sealed class McpSettingsStore
             changed = true;
         }
 
+        string proxy = (settings.Proxy ?? string.Empty).Trim();
+        if (!ProxyConfig.TryNormalize(proxy, out string normalized, out _))
+        {
+            normalized = string.Empty;
+        }
+
+        if (!string.Equals(settings.Proxy, normalized, StringComparison.Ordinal))
+        {
+            settings.Proxy = normalized;
+            changed = true;
+        }
+
         return changed;
     }
 
     /// <summary>
     /// Configures the shared AppPaths data directory and merges the MCP cache switches into
-    /// settings.json while preserving other CLI recognition settings.
+    /// settings in the data-directory SQLite database while preserving other recognition settings.
     /// </summary>
-    public static void ApplyCliSettings(McpSettings settings)
+    public static void ApplySettings(McpSettings settings)
     {
         AppPaths.Configure(string.IsNullOrWhiteSpace(settings.DataDirectory) ? null : settings.DataDirectory);
-        ApplyCliSettingsAtCurrentDataDirectory(settings);
+        ApplySettingsAtCurrentDataDirectory(settings);
     }
 
     public static void ConfigureDataDirectory(McpSettings settings)
@@ -291,57 +353,51 @@ public sealed class McpSettingsStore
         AppPaths.Configure(string.IsNullOrWhiteSpace(settings.DataDirectory) ? null : settings.DataDirectory);
     }
 
-    /// <summary>Builds the effective CLI/OCR settings for the current data directory without writing.</summary>
-    public static AppSettings BuildEffectiveCliSettings(McpSettings settings)
+    /// <summary>Builds the effective recognition/OCR settings for the current data directory from the SQLite data store.</summary>
+    public static AppSettings BuildEffectiveSettings(McpSettings settings)
     {
-        AppSettings cli = new();
-        try
-        {
-            if (File.Exists(AppPaths.SettingsFile))
-            {
-                AppSettings? loaded = JsonSerializer.Deserialize<AppSettings>(
-                    File.ReadAllText(AppPaths.SettingsFile, Encoding.UTF8), JsonDefaults.Options);
-                if (loaded is not null)
-                {
-                    cli = loaded;
-                }
-            }
-        }
-        catch
-        {
-            cli = new AppSettings();
-        }
-
-        cli.ElementCacheEnabled = settings.ElementCacheEnabled;
-        cli.OcrCacheEnabled = settings.OcrCacheEnabled;
-        cli.ElementCacheDirectory ??= string.Empty;
-        cli.OcrDefaultLanguage ??= string.Empty;
-        cli.ElementModelPath = (settings.ElementModelPath ?? string.Empty).Trim();
-        cli.OcrModelTier = OcrService.NormalizeModelTier(settings.OcrModelTier);
-        cli.OcrModelDirectory = (settings.OcrModelDirectory ?? string.Empty).Trim();
-        cli.InferenceCacheIdleMinutes = OnnxInferenceRuntime.NormalizeIdleMinutes(settings.InferenceCacheIdleMinutes);
-        string backend = OnnxInferenceRuntime.NormalizeBackend(settings.InferenceBackend);
-        cli.ElementDetectionBackend = backend;
-        cli.UseDirectML = backend != "cpu";
-        cli.ElementMaxDetections = Math.Clamp(cli.ElementMaxDetections, 1, 300);
-        cli.ElementInputSize = ElementDetectionService.NormalizeInputSize(cli.ElementInputSize);
-        cli.ElementConfidenceThreshold = Math.Clamp(cli.ElementConfidenceThreshold, 0.01, 0.99);
-        cli.ElementNmsIouThreshold = Math.Clamp(cli.ElementNmsIouThreshold, 0.05, 0.95);
-        cli.ElementCacheMaxFiles = ElementDetectionService.NormalizeElementCacheMaxFiles(cli.ElementCacheMaxFiles);
-        cli.OcrCacheMaxFiles = OcrService.NormalizeOcrCacheMaxFiles(cli.OcrCacheMaxFiles);
-        return cli;
+        return BuildEffectiveSettings(settings, null);
     }
 
-    public static void ApplyCliSettingsAtCurrentDataDirectory(McpSettings settings)
+    /// <summary>
+    /// Builds the effective recognition/OCR settings for an explicit data directory without
+    /// depending on the process-wide data-directory override.
+    /// </summary>
+    public static AppSettings BuildEffectiveSettings(McpSettings settings, string? dataDirectory)
     {
-        AppSettings cli = BuildEffectiveCliSettings(settings);
-        OnnxInferenceRuntime.ConfigureIdleMinutes(cli.InferenceCacheIdleMinutes);
+        string directory = string.IsNullOrWhiteSpace(dataDirectory)
+            ? AppPaths.DataDirectory
+            : Path.GetFullPath(dataDirectory.Trim().Trim('"'));
+        AppSettings effective = AppSettingsStore.LoadAt(
+            LingoDatabase.GetDatabasePath(directory),
+            Path.Combine(directory, "settings.json"),
+            importLegacy: true);
 
-        string json = JsonSerializer.Serialize(cli, JsonDefaults.Options);
-        string settingsPath = AppPaths.SettingsFile;
-        string temp = settingsPath + ".tmp-" + Guid.NewGuid().ToString("N");
-        File.WriteAllText(temp, json + Environment.NewLine, new UTF8Encoding(false));
-        File.Move(temp, settingsPath, true);
+        effective.ElementCacheEnabled = settings.ElementCacheEnabled;
+        effective.OcrCacheEnabled = settings.OcrCacheEnabled;
+        effective.ElementCacheDirectory ??= string.Empty;
+        effective.OcrDefaultLanguage ??= string.Empty;
+        effective.ElementModelPath = (settings.ElementModelPath ?? string.Empty).Trim();
+        effective.OcrModelTier = OcrService.NormalizeModelTier(settings.OcrModelTier);
+        effective.OcrModelDirectory = (settings.OcrModelDirectory ?? string.Empty).Trim();
+        effective.InferenceCacheIdleMinutes = OnnxInferenceRuntime.NormalizeIdleMinutes(settings.InferenceCacheIdleMinutes);
+        string backend = OnnxInferenceRuntime.NormalizeBackend(settings.InferenceBackend);
+        effective.ElementDetectionBackend = backend;
+        effective.UseDirectML = backend != "cpu";
+        effective.ElementMaxDetections = Math.Clamp(effective.ElementMaxDetections, 1, 300);
+        effective.ElementInputSize = ElementDetectionService.NormalizeInputSize(effective.ElementInputSize);
+        effective.ElementConfidenceThreshold = Math.Clamp(effective.ElementConfidenceThreshold, 0.01, 0.99);
+        effective.ElementNmsIouThreshold = Math.Clamp(effective.ElementNmsIouThreshold, 0.05, 0.95);
+        effective.ElementCacheMaxFiles = ElementDetectionService.NormalizeElementCacheMaxFiles(effective.ElementCacheMaxFiles);
+        effective.OcrCacheMaxFiles = OcrService.NormalizeOcrCacheMaxFiles(effective.OcrCacheMaxFiles);
+        return effective;
+    }
+
+    public static void ApplySettingsAtCurrentDataDirectory(McpSettings settings)
+    {
+        AppSettings effective = BuildEffectiveSettings(settings);
+        OnnxInferenceRuntime.ConfigureIdleMinutes(effective.InferenceCacheIdleMinutes);
+        AppSettingsStore.Save(effective);
     }
 
     public static string EffectiveDataDirectory(McpSettings settings)

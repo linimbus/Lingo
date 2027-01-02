@@ -6,8 +6,8 @@ using LingoControl.Core;
 namespace LingoControl.App;
 
 /// <summary>
-/// Settings shared with the Lingo configuration. The CLI only reads the
-/// recognition and cache fields; unknown fields in an existing settings.json are ignored.
+/// Settings shared with the Lingo configuration. Unknown fields from a legacy
+/// settings.json are ignored.
 /// </summary>
 public sealed class AppSettings
 {
@@ -35,7 +35,7 @@ public sealed class AppSettings
     public bool ElementCacheEnabled { get; set; } = true;
 
     /// <summary>
-    /// Optional element cache directory (empty = default data-directory element-cache).
+    /// Optional element cache directory (empty = shared data-directory lingo.db).
     /// Relative paths are resolved against the application data directory.
     /// </summary>
     public string ElementCacheDirectory { get; set; } = string.Empty;
@@ -94,5 +94,14 @@ public static class JsonDefaults
         Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
         TypeInfoResolver = new System.Text.Json.Serialization.Metadata.DefaultJsonTypeInfoResolver(),
+    };
+
+    /// <summary>Pretty-printing options for user-facing JSON editing (tolerant of comments/trailing commas).</summary>
+    public static readonly JsonSerializerOptions Indented = new()
+    {
+        WriteIndented = true,
+        Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+        ReadCommentHandling = JsonCommentHandling.Skip,
+        AllowTrailingCommas = true,
     };
 }

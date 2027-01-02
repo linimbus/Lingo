@@ -3,7 +3,6 @@ using System.Windows;
 using Microsoft.Win32;
 using System.Windows.Controls;
 using System.Windows.Media;
-using Wpf.Ui.Controls;
 using MessageBox = System.Windows.MessageBox;
 using MessageBoxButton = System.Windows.MessageBoxButton;
 using MessageBoxImage = System.Windows.MessageBoxImage;
@@ -11,7 +10,7 @@ using MessageBoxResult = System.Windows.MessageBoxResult;
 
 namespace LingoAgent;
 
-public partial class SettingsWindow : Wpf.Ui.Controls.FluentWindow
+public partial class SettingsWindow : Window
 {
     private readonly ConfigStore _store;
     private readonly LlmClient _llmClient = new();
@@ -58,9 +57,9 @@ public partial class SettingsWindow : Wpf.Ui.Controls.FluentWindow
         LlmPage.Visibility = _currentPage == 0 ? Visibility.Visible : Visibility.Collapsed;
         McpPage.Visibility = _currentPage == 1 ? Visibility.Visible : Visibility.Collapsed;
         GeneralPage.Visibility = _currentPage == 2 ? Visibility.Visible : Visibility.Collapsed;
-        NavLlm.Appearance = _currentPage == 0 ? ControlAppearance.Primary : ControlAppearance.Secondary;
-        NavMcp.Appearance = _currentPage == 1 ? ControlAppearance.Primary : ControlAppearance.Secondary;
-        NavGeneral.Appearance = _currentPage == 2 ? ControlAppearance.Primary : ControlAppearance.Secondary;
+        NavLlm.Tag = _currentPage == 0 ? "active" : "idle";
+        NavMcp.Tag = _currentPage == 1 ? "active" : "idle";
+        NavGeneral.Tag = _currentPage == 2 ? "active" : "idle";
     }
 
     private void NavLlm_Click(object sender, RoutedEventArgs e) => SwitchPage(0);
@@ -494,9 +493,20 @@ public partial class SettingsWindow : Wpf.Ui.Controls.FluentWindow
         VoiceAutoSendBox.IsChecked = _config.VoiceAutoSend;
         ConfirmSensitiveBox.IsChecked = _config.ConfirmSensitiveActions;
         ArtifactRetentionBox.Text = _config.ArtifactRetentionDays.ToString(CultureInfo.InvariantCulture);
+        _loading = true;
+        try
+        {
+            (string proxyScheme, string proxyAddress) = ProxyConfig.Split(_config.Proxy);
+            SelectComboTag(ProxyProtocolCombo, proxyScheme);
+            ProxyAddressBox.Text = proxyAddress;
+        }
+        finally
+        {
+            _loading = false;
+        }
     }
 
-    private void SaveGeneralFields()
+    private bool SaveGeneralFields()
     {
         _config.MaxSteps = ClampInt(MaxStepsBox.Text, _config.MaxSteps, 1, 200);
         _config.MaxRetriesPerAction = ClampInt(MaxRetriesBox.Text, _config.MaxRetriesPerAction, 0, 10);
@@ -506,6 +516,66 @@ public partial class SettingsWindow : Wpf.Ui.Controls.FluentWindow
         _config.VoiceAutoSend = VoiceAutoSendBox.IsChecked == true;
         _config.ConfirmSensitiveActions = ConfirmSensitiveBox.IsChecked == true;
         _config.ArtifactRetentionDays = ClampInt(ArtifactRetentionBox.Text, _config.ArtifactRetentionDays, 1, 3650);
+
+        if (!ProxyConfig.TryCompose(
+                SelectedComboTag(ProxyProtocolCombo, string.Empty),
+                ProxyAddressBox.Text,
+                out string proxy,
+                out string error))
+        {
+            MessageBox.Show(this, error, "更新代理设置", MessageBoxButton.OK, MessageBoxImage.Warning);
+            return false;
+        }
+
+        _config.Proxy = proxy;
+        return true;
+    }
+
+    private static void SelectComboTag(ComboBox combo, string? tag)
+    {
+        string value = (tag ?? string.Empty).Trim();
+        foreach (object item in combo.Items)
+        {
+            if (item is ComboBoxItem comboItem &&
+                string.Equals(Convert.ToString(comboItem.Tag), value, StringComparison.OrdinalIgnoreCase))
+            {
+                combo.SelectedItem = comboItem;
+                return;
+            }
+        }
+
+        if (combo.Items.Count > 0)
+        {
+            combo.SelectedIndex = 0;
+        }
+    }
+
+    private static string SelectedComboTag(ComboBox combo, string fallback)
+    {
+        return combo.SelectedItem is ComboBoxItem item && item.Tag is not null
+            ? Convert.ToString(item.Tag) ?? fallback
+            : fallback;
+    }
+
+    private void ProxyProtocolCombo_SelectionChanged(object sender, SelectionChangedEventArgs e)
+    {
+        if (_loading || ProxyAddressBox is null)
+        {
+            return;
+        }
+
+        string scheme = SelectedComboTag(ProxyProtocolCombo, string.Empty);
+        if (string.IsNullOrEmpty(scheme))
+        {
+            return;
+        }
+
+        string address = ProxyAddressBox.Text.Trim();
+        int separator = address.IndexOf("://", StringComparison.Ordinal);
+        if (separator > 0)
+        {
+            ProxyAddressBox.Text = scheme + address[separator..];
+        }
     }
 
     private void BackupDatabase_Click(object sender, RoutedEventArgs e)
@@ -584,6 +654,8 @@ public partial class SettingsWindow : Wpf.Ui.Controls.FluentWindow
         {
             AgentImportResult result = AgentDataPortability.ImportJson(dialog.FileName, _store.DatabasePath);
             _config = _store.Load();
+            LoadGeneralFields();
+            ProxyConfig.SyncToMcpConfig(_config.Proxy);
             ResultConfig = _config.Clone();
             string summary =
                 $"导入完成：\n模型 {result.LlmProfiles} 个，MCP {result.McpServers} 个\n" +
@@ -615,15 +687,26 @@ public partial class SettingsWindow : Wpf.Ui.Controls.FluentWindow
     {
         SaveCurrentLlmFields();
         SaveCurrentMcpFields();
-        SaveGeneralFields();
+        if (!SaveGeneralFields())
+        {
+            return;
+        }
+
         ConfigStore.Normalize(_config);
         _store.Save(_config);
+        ProxyConfig.SyncToMcpConfig(_config.Proxy);
         ResultConfig = _config.Clone();
         DialogResult = true;
         Close();
     }
 
-    private sealed record FallbackOption(string Id, string Label);
+    private sealed record FallbackOption(string Id, string Label)
+    {
+        public override string ToString() => Label;
+    }
 
-    private sealed record ContextOption(int Value, string Label);
+    private sealed record ContextOption(int Value, string Label)
+    {
+        public override string ToString() => Label;
+    }
 }

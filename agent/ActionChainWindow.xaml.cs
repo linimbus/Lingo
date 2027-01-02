@@ -10,7 +10,7 @@ using MessageBoxResult = System.Windows.MessageBoxResult;
 
 namespace LingoAgent;
 
-public partial class ActionChainWindow : Wpf.Ui.Controls.FluentWindow
+public partial class ActionChainWindow : Window
 {
     private readonly ActionChainMemoryStore _store;
     private readonly AgentConfig _config;

@@ -9,7 +9,7 @@ using System.Windows.Media;
 
 namespace LingoAgent;
 
-public partial class MainWindow : Wpf.Ui.Controls.FluentWindow
+public partial class MainWindow : Window
 {
     private readonly ConfigStore _configStore = new();
     private readonly SessionStore _sessionStore = new();
